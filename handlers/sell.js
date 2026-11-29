@@ -126,11 +126,15 @@ module.exports = function registerSellHandlers(bot) {
     }
 
     const trackingCode = 'VOC-' + Math.floor(1000000 + Math.random() * 9000000);
-    const rawUnitPrice = Number(session.data.unitPrice || 0);
-    // ستون amount در جدول sell_orders از نوع عدد صحیح (INTEGER) است؛ اگر نرخ اعشاری مثل
-    // 0.0975 مستقیماً به پارامتر $4 داده شود، Postgres خطای 22P02 می‌دهد. بنابراین مقدار
-    // ستون amount را به عدد صحیح گرد می‌کنیم تا INSERT همیشه معتبر باشد.
-    const estimatedAmount = Number.isFinite(rawUnitPrice) && rawUnitPrice > 0 ? Math.round(rawUnitPrice) : 0;
+    // 🚨 عمداً این مقدار (برای همه‌ی محصولات، ازجمله هات‌ووچر که می‌تواند یک رقمِ بسیار کوچک
+    // و اعشاری مثل hot_sell=0.0975 باشد) هیچ‌وقت گرد/صفر/قطع نمی‌شود. تنها دلیلی که این خط
+    // قبلاً با خطای Postgres 22P02 کرش می‌کرد (یا اگر دستی گرد می‌شد، سود سمت فروش را بی‌صدا
+    // صفر می‌کرد و در موارد بدتر، باعث شکست و ROLLBACK خاموشِ خودِ finalizeSellOrderUwallet در
+    // exchangeEngine.js/db.js می‌شد — دقیقاً همان باگِ «کد ووچر مصرف شد ولی پول واریز نشد») این
+    // بود که ستون sell_orders.amount از نوع INTEGER بود. رفع ریشه‌ای همان‌جا (ستون را NUMERIC
+    // کردن، در migrations/init.sql و مایگریشن خودترمیمِ db.js) انجام شده — پس هرگز اینجا با
+    // Math.round/Math.floor یا جایگزینیِ ۰ این مشکل را «دور نزن»؛ آن فقط باگ را جابه‌جا می‌کند.
+    const estimatedAmount = Number(session.data.unitPrice || 0);
     const productKey = session.data.productType;
 
     try {
@@ -158,7 +162,7 @@ module.exports = function registerSellHandlers(bot) {
       try {
         const product = await getSellProductByKey(productKey);
         autoResult = await tryAutoFulfillSell(
-          { sellOrderId: orderId, telegramId: ctx.from.id, productKey, amount: rawUnitPrice, product, trackingCode, voucherCode },
+          { sellOrderId: orderId, telegramId: ctx.from.id, productKey, amount: estimatedAmount, product, trackingCode, voucherCode },
           bot
         );
       } catch (e) { console.error('خطا در اجرای خودکار سفارش فروش:', e.message); }
