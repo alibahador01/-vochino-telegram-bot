@@ -591,6 +591,13 @@ async function finalizeSellOrderUwallet(sellOrderId, { outcome, payout = 0, comm
     }
 
     const newStatus = outcome === 'approved' ? 'approved' : 'rejected';
+    // 🚨 payout (مخصوصاً برای هات‌ووچر: receive × hot_sell) تقریباً همیشه اعشاری است. این UPDATE
+    // و افزایش users.balance زیرش در یک تراکنش اتمیک‌اند؛ اگر amount/commission ستونِ INTEGER
+    // باشند، این‌جا با خطای 22P02 شکست می‌خورد و کل تراکنش ROLLBACK می‌شود — یعنی نه وضعیت سفارش
+    // عوض می‌شود نه موجودی شارژ، ولی کد ووچر از قبل (در فراخوانی uWallet) واقعاً مصرف شده —
+    // دقیقاً باگِ «کد مصرف شد ولی پول واریز نشد». رفع ریشه‌ای: amount/commission در sell_orders
+    // باید NUMERIC باشند (مایگریشن خودترمیم بالای همین فایل). هرگز payout را اینجا گرد نکن تا
+    // این خطا را دور بزنی — فقط باگ را به یک شکل خاموش‌تر (سود غلط یا عدد اشتباه) منتقل می‌کند.
     const updRes = await client.query(
       `UPDATE sell_orders SET status = $2, amount = $3, commission = $4, api_cost = $5 WHERE id = $1 RETURNING *`,
       [sellOrderId, newStatus, payout, commission, apiCost]
@@ -1169,16 +1176,35 @@ async function initDb() {
     'ALTER TABLE orders ADD COLUMN IF NOT EXISTS api_source_id INTEGER',
     'ALTER TABLE orders ADD COLUMN IF NOT EXISTS api_cost NUMERIC DEFAULT 0',
     'ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT DEFAULT \'manual\'',
+    // 🛡️ هاردنینگ پیشگیرانه (نه رفع یک باگ فعال — سمت خرید الان واقعاً تست و تأیید شده کار
+    // می‌کند): amount/commission سمت خرید همیشه از مبلغ صحیح تومانیِ خودِ کاربر می‌آید، پس فعلاً
+    // هیچ‌وقت اعشاری نمی‌شود. ولی برای یکدستیِ کامل با sell_orders (پایین) و امنیت در برابر هر
+    // محصول/فرمول آینده، همین الان NUMERIC می‌کنیم — هزینه‌ای ندارد و یک کلاس کامل از این باگ را
+    // برای همیشه از سمت خرید هم حذف می‌کند.
+    'ALTER TABLE orders ALTER COLUMN amount TYPE NUMERIC USING amount::numeric',
+    'ALTER TABLE orders ALTER COLUMN commission TYPE NUMERIC USING commission::numeric',
 
     // sell_orders
-    'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS amount INTEGER DEFAULT 0',
+    // 🚨 رفع ریشه‌ای باگِ «کد ووچر مصرف شد ولی پول واریز نشد»: amount/commission باید NUMERIC
+    // باشند، نه INTEGER. مکانیزم دقیق: finalizeSellOrderUwallet (پایین‌تر در همین فایل) بعد از
+    // تأیید واقعی uWallet، مبلغ واقعیِ قابل‌پرداخت (payout = receive × hot_sell، تقریباً همیشه
+    // اعشاری برای هات‌ووچر) را در همین ستون‌ها می‌نویسد، درون یک تراکنش اتمیک که users.balance را
+    // هم همان‌جا افزایش می‌دهد. وقتی این UPDATE با خطای INTEGER (22P02) شکست می‌خورد، کل تراکنش
+    // ROLLBACK می‌شود — یعنی نه وضعیت سفارش عوض می‌شود و نه موجودی کاربر شارژ می‌شود؛ ولی کد
+    // ووچر از قبل، در همان فراخوانی uWallet، واقعاً مصرف شده بود. نتیجه: سفارش برای همیشه در
+    // pending_review می‌ماند و کاربر پولش را نمی‌گیرد. خط ADD COLUMN زیر فقط نصب‌های کاملاً تازه
+    // را پوشش می‌دهد؛ خط ALTER COLUMN TYPE بعدش برای دیتابیسِ از قبل دیپلوی‌شده (که این ستون از
+    // قبل INTEGER است) لازم است و ایمن/idempotent است (اگر از قبل NUMERIC باشد، کاری نمی‌کند).
+    'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS amount NUMERIC DEFAULT 0',
     'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS tracking_code TEXT',
-    'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS commission INTEGER DEFAULT 0',
+    'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS commission NUMERIC DEFAULT 0',
     'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS api_source_id INTEGER',
     'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS api_cost NUMERIC DEFAULT 0',
     'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT DEFAULT \'manual\'',
     // provider_tx_id — شناسه‌ی تراکنش روی uWallet، برای polling و تطبیق وبهوک با همین سفارش فروش
     'ALTER TABLE sell_orders ADD COLUMN IF NOT EXISTS provider_tx_id TEXT',
+    'ALTER TABLE sell_orders ALTER COLUMN amount TYPE NUMERIC USING amount::numeric',
+    'ALTER TABLE sell_orders ALTER COLUMN commission TYPE NUMERIC USING commission::numeric',
 
     // wallet_requests
     'ALTER TABLE wallet_requests ADD COLUMN IF NOT EXISTS card_number TEXT',
