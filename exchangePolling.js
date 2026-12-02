@@ -9,7 +9,8 @@
 // هرکدام از این دو مسیر که زودتر برسد، همان یک‌بار موجودی کاربر را شارژ می‌کند و مسیر دوم
 // چیزی جز {applied:false} نمی‌بیند. این همان رفع باگ «شارژ دوباره‌ی کیف‌پول» است.
 
-const { getPendingUwalletSellOrders, getApiSourceById, getSellProductByKey, finalizeSellOrderUwallet, revertSellOrderToManualReview, logTransaction } = require('./db');
+const { getPendingUwalletSellOrders, getApiSourceById, getSellProductByKey, finalizeSellOrderUwallet, revertSellOrderToManualReview, logTransaction, bumpSellOrderPollFailure } = require('./db');
+const POLL_FAIL_LIMIT = 10; // بعد از ۱۰ شکست پیاپی (~۵ دقیقه) سفارش می‌رود بررسی دستی
 const { calculateSellPayout, computeRealSellBaseAmountToman } = require('./exchangeEngine');
 const { ADMIN_IDS } = require('./constants');
 const uwallet = require('./uwallet');
@@ -125,6 +126,26 @@ async function pollOnce(bot) {
         // هر وضعیت دیگری یعنی هنوز pending — کاری نکن، دور بعدی (۳۰ ثانیه دیگر) دوباره چک می‌شود
       } catch (e) {
         console.log(`❌ خطا در پولینگ سفارش فروش #${order.id}:`, describeError(e));
+        // 🛡️ محافظ پولینگِ بی‌نهایت: اگر همین سفارش بارها پشت‌سرهم با خطای واقعی شکست بخورد،
+        // به‌جای تکرار تا ابد، به بررسی دستی می‌رود و ادمین با متن دقیق خطا باخبر می‌شود.
+        // (هیچ واریزی انجام نمی‌شود؛ ادمین از لیست «فروش‌های در انتظار» یک‌بار و اتمیک تأیید می‌کند.)
+        try {
+          const fails = await bumpSellOrderPollFailure(order.id);
+          if (fails >= POLL_FAIL_LIMIT) {
+            const reverted = await revertSellOrderToManualReview(order.id);
+            if (reverted) {
+              for (const adminId of ADMIN_IDS) {
+                try {
+                  await bot.telegram.sendMessage(adminId,
+                    `🚨 سفارش فروش ${order.tracking_code}: پولینگ uWallet ${fails} بار پشت‌سرهم شکست خورد و به بررسی دستی منتقل شد.\n` +
+                    `خطا: ${String(describeError(e)).slice(0, 300)}\n` +
+                    `❗️ «رد» نزنید؛ ممکن است کد واقعاً مصرف شده باشد. وضعیت را در پنل uWallet چک و از لیست «فروش‌های در انتظار» تأیید کنید.`
+                  );
+                } catch (_) {}
+              }
+            }
+          }
+        } catch (_) {}
       }
     }
   } catch (e) {
