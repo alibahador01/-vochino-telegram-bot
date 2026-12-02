@@ -104,9 +104,17 @@ function calculateBuyFinal(baseAmount, product) {
 }
 
 // فروش: مبلغی که به کاربر پرداخت می‌شود = مبلغ پایه - کارمزد (کارمزد سود ماست)
+// 🚨 رفع ریشه‌ای باگ «فروش در صف uWallet می‌ماند و کیف پول شارژ نمی‌شود» (خطای 22P02):
+// ستون users.balance (و transaction_logs.amount) در دیتابیس INTEGER است، ولی مبلغ فروش
+// هات‌ووچر = receive × نرخ، تقریباً همیشه اعشاری است (مثل 28037.3). UPDATE users SET balance =
+// balance + $1 با عدد اعشاری شکست می‌خورد، کل تراکنش ROLLBACK می‌شود و سفارش برای همیشه
+// pending_uwallet می‌ماند. تومان کمتر از یک واحد معنی ندارد، پس مبلغ پرداختی همیشه «گرد به
+// پایین» به تومان صحیح می‌شود (حداکثر کمتر از ۱ تومان به نفع سیستم؛ هیچ‌وقت به ضرر سیستم نیست).
 function calculateSellPayout(baseAmount, product) {
-  const commission = calculateCommission(product.commission_type, product.commission_value, baseAmount);
-  const payout = Math.max(0, baseAmount - commission);
+  const base = Number(baseAmount);
+  const safeBase = Number.isFinite(base) && base > 0 ? base : 0;
+  const commission = calculateCommission(product.commission_type, product.commission_value, safeBase);
+  const payout = Math.max(0, Math.floor(safeBase - commission));
   return { commission, payout };
 }
 
