@@ -593,6 +593,14 @@ async function getSellOrderByProviderTxId(providerTxId) {
 // کیف‌پول کاربر را شارژ می‌کند؛ تلاش دوم (از مسیر دیگر) چیزی جز {applied:false} برنمی‌گرداند
 // و هیچ تغییری در موجودی کاربر اعمال نمی‌شود.
 async function finalizeSellOrderUwallet(sellOrderId, { outcome, payout = 0, commission = 0, apiCost = 0 }) {
+  // 🛡️ گارد دفاعی (لایه‌ی دوم): users.balance ستون INTEGER است؛ هر مبلغی که به این‌جا برسد باید
+  // عدد صحیح و معتبر باشد، وگرنه واریز اتمیک با 22P02 رول‌بک می‌شود. ورودی نامعتبر هیچ‌وقت واریز
+  // نمی‌شود (به‌جای حدس، خطا می‌دهد تا سفارش دست‌نخورده بماند).
+  payout = Math.floor(Number(payout));
+  if (outcome === 'approved' && (!Number.isFinite(payout) || payout < 0)) {
+    throw new Error('finalizeSellOrderUwallet: مبلغ payout نامعتبر است: ' + payout);
+  }
+  if (!Number.isFinite(payout)) payout = 0;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
