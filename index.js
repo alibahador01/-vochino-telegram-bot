@@ -260,9 +260,6 @@ const registerVpnHandlers = require('./handlers/vpn');
 registerVpnHandlers(bot);
 require('./handlers/currencyFeed')(bot);
 
-// ==================== ماژول هوچینو⁰¹ (کاملاً مستقل) ====================
-require('./hochino_module')(bot);
-
 // ==================== مدیریت خطا ====================
 process.on('unhandledRejection', (err) => {
   console.log('UNHANDLED REJECTION:', err.message);
