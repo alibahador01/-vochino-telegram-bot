@@ -43,15 +43,8 @@ module.exports = {
   'menu.sell': '⫹⫺ Sell',
   'menu.wallet': '🃋 Wallet',
   'menu.miniapp': '➬ Enter 𝒂𝒑𝒑 Hub',
-  'menu.hochino_chat': '⏧ Hochino AI Chat',
-  'menu.hochino_main': '⏧ Hochino AI Premier⁰¹',
   'menu.support': '☏ Hochino AI Assistant⁰¹',
   'menu.admin_panel': '👑 Admin Panel',
-  'menu.channel': '📢 Channel & Live Rates',
-
-  'channel.not_configured': 'No channel or group is currently configured to display.',
-  'channel.message': 'Use the button below to open the channel and live rates.',
-  'channel.open': 'Open channel',
 
   'gate.finish_registration': 'Please complete your registration first.',
   'gate.stale_button': 'This button is no longer valid.',
