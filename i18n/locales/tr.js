@@ -43,15 +43,8 @@ module.exports = {
   'menu.sell': '⫹⫺ Sat',
   'menu.wallet': '🃋 Cüzdan',
   'menu.miniapp': '➬ 𝒂𝒑𝒑 Hub\'a Giriş',
-  'menu.hochino_chat': '⏧ Hochino AI Sohbet',
-  'menu.hochino_main': '⏧ Hochino AI Premier⁰¹',
   'menu.support': '☏ Hochino AI Asistan⁰¹',
   'menu.admin_panel': '👑 Yönetim Paneli',
-  'menu.channel': '📢 Kanal ve Canlı Kurlar',
-
-  'channel.not_configured': 'Şu anda görüntülenecek bir kanal veya grup tanımlanmamış.',
-  'channel.message': 'Kanalı ve canlı kurları açmak için aşağıdaki düğmeyi kullanın.',
-  'channel.open': 'Kanalı aç',
 
   'gate.finish_registration': 'Devam etmek için önce kaydınızı tamamlayın.',
   'gate.stale_button': 'Bu düğme artık geçerli değil.',
