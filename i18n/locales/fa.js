@@ -43,15 +43,8 @@ module.exports = {
   'menu.sell': '⫹⫺ فروش',
   'menu.wallet': '🃋 کیف پول',
   'menu.miniapp': '➬ ورود 𝒂𝒑𝒑 هاب',
-  'menu.hochino_chat': '⏧ هوچینو ai گفتگو⁰¹',
-  'menu.hochino_main': '⏧ هوچینو ai برتر⁰¹',
   'menu.support': '☏ هوچینو ai دستیار⁰¹',
   'menu.admin_panel': '👑 پنل مدیریت',
-  'menu.channel': '📢 کانال و نرخ‌های آنلاین',
-
-  'channel.not_configured': 'در حال حاضر کانال یا گروهی برای نمایش تنظیم نشده است.',
-  'channel.message': 'برای مشاهده‌ی کانال و نرخ‌های آنلاین از دکمه‌ی زیر استفاده کنید.',
-  'channel.open': 'باز کردن کانال',
 
   'gate.finish_registration': 'برای ادامه، ابتدا ثبت‌نام را تکمیل کنید.',
   'gate.stale_button': 'این دکمه دیگر معتبر نیست.',
