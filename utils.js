@@ -1,9 +1,8 @@
 // utils.js
 const { mainMenuButtons, ADMIN_BUTTON, ADMIN_IDS, AI_THEMES, AI_DEFAULT_THEME } = require('./constants');
-const { getSetting, getUser, getRequiredChannels } = require('./db');
+const { getSetting, getUser } = require('./db');
 const { getText } = require('./textManager');
 const i18n = require('./i18n');
-const { normalizeTelegramLink } = require('./util/validators');
 
 const sessions = {};
 
@@ -58,29 +57,8 @@ const MENU_BUTTON_I18N_KEY = {
   sell: 'menu.sell',
   wallet: 'menu.wallet',
   miniapp: 'menu.miniapp',
-  hochino_chat: 'menu.hochino_chat',
-  hochino_main: 'menu.hochino_main',
   support: 'menu.support'
 };
-
-async function getActiveMenuChannel() {
-  let channels;
-  try {
-    channels = await getRequiredChannels();
-  } catch (e) {
-    return null;
-  }
-  let sawInvalidLink = false;
-  for (const ch of channels || []) {
-    const link = normalizeTelegramLink(ch.invite_link);
-    if (link) return { ...ch, invite_link: link };
-    sawInvalidLink = true;
-  }
-  if (sawInvalidLink) {
-    console.error('[menu] کانال(های) فعال در required_channels بدون لینک معتبر تلگرام — دکمه‌ی «کانال و نرخ‌های آنلاین» پنهان ماند. لینک را در پنل مدیریت بررسی کنید.');
-  }
-  return null;
-}
 
 async function showMainMenu(ctx) {
   const isAdmin = ADMIN_IDS.includes(Number(ctx.from.id));
@@ -88,11 +66,6 @@ async function showMainMenu(ctx) {
   const lang = i18n.normalizeLang(user && user.language) || 'en';
 
   const buttons = mainMenuButtons.map(b => ({ key: b.key, text: i18n.t(lang, MENU_BUTTON_I18N_KEY[b.key]), url: b.url }));
-
-  const activeChannel = await getActiveMenuChannel();
-  if (activeChannel) {
-    buttons.push({ key: 'channel', text: i18n.t(lang, 'menu.channel') });
-  }
 
   if (isAdmin) {
     buttons.push({ key: ADMIN_BUTTON.key, text: i18n.t(lang, 'menu.admin_panel') });
@@ -174,7 +147,6 @@ module.exports = {
   fillTemplate,
   sendTracked,
   showMainMenu,
-  getActiveMenuChannel,
   reactToMessage,
   sendMessageToUser,
   sendMessageToUserWithPhoto,
