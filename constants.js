@@ -54,8 +54,6 @@ const mainMenuButtons = [
   { key: 'sell',         text: '✨ فروش' },
   { key: 'wallet',       text: '🧳 کیف پول' },
   { key: 'miniapp',      url: 'https://t.me/Vochino_bh01_bot/app' },
-  { key: 'hochino_chat', text: '🐽 هوچینو AI گفتگو' },
-  { key: 'hochino_main', text: '🐽 هوچینو AI برتر⁰¹' },
   { key: 'support',      text: '🎧 هوچینو AI دستیار⁰¹' }
 ];
 
