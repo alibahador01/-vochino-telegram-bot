@@ -28,6 +28,20 @@ function escapeHtml(val) {
     .replace(/"/g, '&quot;');
 }
 
+// ==================== برچسبِ تمیزِ نوع ووچر (برای پیام‌های تحویل) ====================
+// product.name تو پنل معمولاً با ایموجی و شامل خودِ کلمه‌ی «ووچر» ذخیره می‌شه (مثلاً
+// «🔥 هات ووچر» یا «🎫 یو ووچر» — دیتابیس، db.js). برای قالب پیام‌هایی که خودشون جداگانه
+// کلمه‌ی «ووچر» رو کنار [نوع] می‌چسبونن (مثلاً «کد پیگیری صدور هات ووچر»)، اگه مستقیم کل
+// product.name رو بذاریم، نتیجه «هات ووچر ووچر» (تکراری) می‌شه. این تابع فقط ایموجی/نویسه‌های
+// غیرفارسیِ ابتدای نام و کلمه‌ی «ووچر» از انتهای نام رو حذف می‌کنه تا برچسب خام (مثل «هات»
+// یا «یو») بمونه. اگه نام محصول روزی چیز دیگه‌ای شد، همچنان بدون کرش یه برچسب معقول برمی‌گردونه.
+function voucherTypeLabel(product) {
+  const raw = (product && product.name) || '';
+  const noPrefix = raw.replace(/^[^\u0600-\u06FF]+/, '').trim();
+  const noSuffix = noPrefix.replace(/\s*ووچر\s*$/, '').trim();
+  return noSuffix || noPrefix || 'ووچر';
+}
+
 // Premium Voucher طبق سیاست محصول باید در تمام کانال‌ها دستی تحویل شود؛
 // یوووچر و هات‌ووچر همچنان از زنجیره‌ی API و تنظیم اجرای خودکار پنل استفاده می‌کنند.
 const MANUAL_ONLY_PRODUCT_KEYS = new Set(['premium_voucher', 'premiumvoucher']);
@@ -497,16 +511,54 @@ async function tryAutoFulfillBuy({ orderId, telegramId, productKey, amount, trac
         await logTransaction(telegramId, 'buy', 0, `خرید خودکار API (${trackingCode}) — صرافی: ${apiSource.name}`);
       } catch (e) {}
       if (bot) {
-        try {
-          await bot.telegram.sendMessage(
-            telegramId,
-            `🎉 سفارش شما به‌صورت خودکار انجام شد!\n` +
-            `🆔 <code>${escapeHtml(trackingCode)}</code>` +
-            (result.deliveredCode ? `\n📦 کد ووچر:\n<code>${escapeHtml(result.deliveredCode)}</code>` : '') +
-            (result.deliveredHash ? `\n🔐 هش ووچر:\n<code>${escapeHtml(result.deliveredHash)}</code>` : ''),
-            { parse_mode: 'HTML' }
-          );
-        } catch (e) {}
+        // ==================== تحویل دو مرحله‌ای: اول کد پیگیریِ واقعیِ تامین‌کننده، بعد خودِ کد ====================
+        // ⚠️ درخواست دقیق: مرحله‌ی اول بلافاصله «کد پیگیری صدور» (همون transactionId واقعیِ
+        // uWallet — مستند رسمی صفحه‌ی ۲: «The ID of TRANSACTIONS») رو نشون بده تا کاربر در
+        // صورت مشکل بتونه با خودِ تامین‌کننده پیگیری کنه؛ مرحله‌ی دوم (خودِ کد ووچر) با یه
+        // تأخیرِ تصادفیِ ۱۰ تا ۲۰ ثانیه بعدش ارسال می‌شه (صرفاً برای حسِ طبیعی/قابل‌اعتمادِ
+        // «در حال آماده‌سازی»، نه یک محدودیتِ واقعیِ فنی — خودِ ساخت ووچر همین الان و فوری
+        // تموم شده و تو دیتابیس هم completed ثبت شده).
+        const typeLabel = voucherTypeLabel(product);
+        const amountFormatted = `${Number(amount).toLocaleString('en-US')} تومان`;
+        const hashLine = result.deliveredHash
+          ? `\n🔐 هش ووچر:\n<code>${escapeHtml(result.deliveredHash)}</code>`
+          : '';
+        const finalMessage =
+          `🎫 سفارش شما با موفقیت تکمیل شد.\n\n` +
+          `💵 مبلغ ووچر: ${amountFormatted}\n\n` +
+          `➬ کد ${typeLabel} ووچر:\n<code>${escapeHtml(result.deliveredCode || '')}</code>` +
+          hashLine +
+          `\n\nبرای کپی کردن کد، روی آن ضربه بزنید.\n\n` +
+          `از اعتماد شما به Vochino_Hub⁰¹ سپاسگزاریم..! 💙`;
+
+        if (result.providerTxId) {
+          try {
+            await bot.telegram.sendMessage(
+              telegramId,
+              `⎗ کد پیگیری صدور ${typeLabel} ووچر\n\n` +
+              `<code>${escapeHtml(String(result.providerTxId))}</code>\n\n` +
+              `در صورت نیاز به بررسی وضعیت صدور، می‌توانید از این کد در پشتیبانی سایت مربوطه استفاده کنید\n\n` +
+              `⏧ کد ووچر در حال آماده‌سازی است و معمولاً تا حدود ۲۰ ثانیه دیگر تحویل داده می‌شود.`,
+              { parse_mode: 'HTML' }
+            );
+          } catch (e) {}
+
+          // ⚠️ این setTimeout عمداً await نمی‌شه: اگه await بشه، کل تابع tryAutoFulfillBuy (و هندلر
+          // خریدی که صداش می‌زنه) تا ۲۰ ثانیه برای همین یک سفارش بلاک می‌مونه و رسیدگی به سفارش‌ها/
+          // پیام‌های بقیه‌ی کاربرها هم عقب می‌افته. ثبت سفارش، بونوس و سود رفرال (پایین‌تر) همین الان
+          // و بدون تأخیر انجام می‌شن — فقط «نمایشِ» کد ووچر به همین کاربر عمداً دیر می‌شه.
+          const delayMs = 10000 + Math.floor(Math.random() * 10001); // تصادفی بین ۱۰۰۰۰ تا ۲۰۰۰۰ میلی‌ثانیه
+          setTimeout(() => {
+            bot.telegram.sendMessage(telegramId, finalMessage, { parse_mode: 'HTML' }).catch(() => {});
+          }, delayMs);
+        } else {
+          // صرافی‌ای که providerTxId برنمی‌گردونه (فعلاً فقط uWallet وصله و همیشه برمی‌گردونه) —
+          // چیزی برای «کد پیگیری» جدا نیست، پس بدون تأخیرِ مصنوعی مستقیم همون پیام نهایی می‌ره.
+          try {
+            await bot.telegram.sendMessage(telegramId, finalMessage, { parse_mode: 'HTML' });
+          } catch (e) {}
+        }
+
         // ⚠️ همون رفع باگ «بونوس اولین خرید هیچ‌وقت صدا زده نمی‌شد» — برای مسیر خودکار (API) هم لازمه،
         // نه فقط تحویل دستی. checkAndGrantBonuses فقط از ctx.telegram.sendMessage استفاده می‌کنه،
         // پس همین { telegram: bot.telegram } جای ctx کاملاً کافیه.
