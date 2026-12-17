@@ -1,13 +1,21 @@
 // handlers/registration.js
-// مسیر یکپارچه‌ی ورود کاربر: انتخاب زبان ← نمایش قوانین ← پذیرش قوانین ← شماره همراه ← نام و نام خانوادگی ←
-// کد ملی ← شماره کارت بانکی ← بررسی (۳ مرحله، حدود ۱۵ ثانیه) ← نتیجه ← ورود به منوی اصلی.
+// مسیر یکپارچه‌ی ورود کاربر: نمایش قوانین ← پذیرش قوانین ← شماره همراه ← تأیید کد پیامکی (OTP) ←
+// نام و نام خانوادگی ← کد ملی ← شماره کارت بانکی ← بررسی (۳ مرحله، حدود ۱۵ ثانیه) ← نتیجه ← منوی اصلی.
+//
+// ⚠️ ربات فقط فارسی است (انتخاب زبان از پروژه حذف شده — کاربر هیچ‌وقت گزینه‌ی انتخاب زبان نمی‌بیند؛
+// حتی کاربرانی که در نسخه‌ی قدیمی‌تر پروژه زبان دیگری انتخاب کرده بودند، از همین مرحله به بعد فارسی
+// می‌بینند). ثابت LANG در پایین همین بخش، تنها منبع این تصمیم است.
 //
 // ⚠️ تصمیم معماری کلیدی (رفع ریشه‌ای باگ‌های سند): این فلو هیچ وضعیتی را در حافظه‌ی پردازه (آبجکت
 // `sessions` در utils.js) نگه نمی‌دارد. تمام مرحله‌ها و داده‌های موقت روی خودِ ردیف کاربر در دیتابیس
-// ذخیره می‌شوند (ستون‌های registration_step و registration_data، به‌علاوه‌ی language/rules_accepted_at/
+// ذخیره می‌شوند (ستون‌های registration_step و registration_data، به‌علاوه‌ی rules_accepted_at/
 // rules_version). این یعنی: اگر ربات وسط ثبت‌نام کاربر Restart شود، یا کاربر /start را وسط فرایند دوباره
-// بزند، یا دکمه را دوبار بزند، چیزی گم یا دوبار ثبت نمی‌شود — دقیقاً چیزی که پیش‌تر (با session حافظه‌ای در
-// verification.js) تضمین نمی‌شد.
+// بزند، یا دکمه را دوبار بزند، چیزی گم یا دوبار ثبت نمی‌شود.
+//
+// ⚠️ مرحله‌ی «otp»: بین «phone» و «name» قرار دارد. کد تأیید ۶ رقمی هیچ‌وقت به‌صورت متن ساده در
+// دیتابیس یا لاگ ذخیره نمی‌شود — فقط هش یک‌طرفه‌ی آن (util/otp.js) داخل همان registration_data موقت
+// نگه داشته می‌شود و با تکمیل این مرحله (موفق یا با حرکت به مرحله‌ی بعد) پاک می‌شود. ارسال واقعی
+// پیامک از طریق farazSms.js (سرویس پترن فراز اس‌ام‌اس) انجام می‌شود.
 //
 // احراز هویت «نقره‌ای» این پروژه، طبق تعریف خودِ پروژه (دقیقاً همان منطق قبلی wallet.js/verification.js که
 // حفظ شده)، یعنی «اعتبارسنجی فرمت + رقم کنترلی» اطلاعات کاربر، نه تطبیق مستندات با یک سرویس استعلام خارجی —
@@ -17,43 +25,34 @@
 const i18n = require('../i18n');
 const { resolveRules, paginate } = require('../i18n/rules');
 const {
-  validateFullName, validateNationalId, validateCardNumber, maskCardNumber, normalizePhone
+  validateFullName, validateNationalId, validateCardNumber, maskCardNumber,
+  normalizePhone, toIranLocalMobile, extractDigitsStrict
 } = require('../util/validators');
+const {
+  generateOtpCode, hashOtpCode, isOtpMatch, otpExpiresAt, isOtpExpired, resendCooldownRemainingMs
+} = require('../util/otp');
+const { sendOtpPatternSms } = require('../farazSms');
 const { showMainMenu, reactToMessage } = require('../utils');
 const { ensurePersistentKeyboard, sendSticker, STICKERS, persistentKeyboard } = require('./homeMenu');
 const { pool, getUser, createUser, getSetting } = require('../db');
 const { checkAndGrantBonuses } = require('./bonusEngine');
 const { classifyUserState, pickBackStepForMissingFields } = require('./registrationState');
 
-const LANGUAGE_PICKER_TEXT =
-  '🌐 زبان خود را انتخاب کنید / Please choose your language / Lütfen dilinizi seçin';
+// تنها زبان ربات. هر جای این فایل که قبلاً «زبانِ کاربر» را از دیتابیس می‌خواند، اکنون همین ثابت را
+// مستقیماً به‌کار می‌برد.
+const LANG = 'fa';
 
-const LANGUAGE_BUTTONS = {
-  reply_markup: {
-    inline_keyboard: [
-      [{ text: '🇮🇷 فارسی', callback_data: 'lang_fa' }, { text: '🇬🇧 English', callback_data: 'lang_en' }],
-      [{ text: '🇹🇷 Türkçe', callback_data: 'lang_tr' }]
-    ]
-  }
-};
-
-// آدرس bot_texts.rulesText[/_en/_tr] واقعاً به تنظیمات پنل مدیریت وصل است (نه کپی مجزا) —
-// textManager از قبل این مقدارها را کش کرده؛ اینجا فقط از همان کش می‌خوانیم.
+// آدرس bot_texts.rulesText واقعاً به تنظیمات پنل مدیریت وصل است (نه کپی مجزا) —
+// textManager از قبل این مقدار را کش کرده؛ اینجا فقط از همان کش می‌خوانیم.
 const { getText } = require('../textManager');
-
-async function sendLanguagePicker(ctx) {
-  return ctx.reply(LANGUAGE_PICKER_TEXT, LANGUAGE_BUTTONS);
-}
 
 // ==================== قوانین ====================
 async function sendRulesStep(ctx, lang) {
   const resolved = resolveRules(lang, getText);
   if (!resolved.ok) {
-    // خطای پیکربندی واقعی: متن قوانین برای این زبان در bot_texts/defaultRules موجود نیست.
-    console.error('[registration] متن قوانین برای زبان', lang, 'در دسترس نیست — پیکربندی را در پنل مدیریت بررسی کنید.');
-    return ctx.reply(i18n.t(lang, 'rules.unavailable'), {
-      reply_markup: { inline_keyboard: [[{ text: '🌐', callback_data: 'onboard_lang_menu' }]] }
-    });
+    // خطای پیکربندی واقعی: متن قوانین در bot_texts/defaultRules موجود نیست.
+    console.error('[registration] متن قوانین در دسترس نیست — پیکربندی را در پنل مدیریت بررسی کنید.');
+    return ctx.reply(i18n.t(lang, 'rules.unavailable'));
   }
   const pages = paginate(resolved.text);
   for (let i = 0; i < pages.length - 1; i++) {
@@ -65,8 +64,7 @@ async function sendRulesStep(ctx, lang) {
     reply_markup: {
       inline_keyboard: [
         [{ text: i18n.t(lang, 'rules.accept'), callback_data: 'rules_accept' }],
-        [{ text: i18n.t(lang, 'rules.decline'), callback_data: 'rules_decline' }],
-        [{ text: i18n.t(lang, 'rules.change_language'), callback_data: 'onboard_lang_menu' }]
+        [{ text: i18n.t(lang, 'rules.decline'), callback_data: 'rules_decline' }]
       ]
     }
   });
@@ -81,6 +79,66 @@ async function sendPhoneStep(ctx, lang) {
       one_time_keyboard: true
     }
   });
+}
+
+// ==================== تأیید شماره همراه با کد پیامکی (OTP) ====================
+function otpResendKeyboard(lang) {
+  return { reply_markup: { inline_keyboard: [[{ text: i18n.t(lang, 'otp.resend_button'), callback_data: 'otp_resend' }]] } };
+}
+
+// پیام میانیِ «در حال ارسال...» را در صورت امکان به نتیجه‌ی نهایی ویرایش می‌کند؛ وگرنه پیام تازه می‌فرستد.
+async function editOrReply(ctx, sendingMsg, text, extra) {
+  if (sendingMsg && sendingMsg.message_id) {
+    try {
+      return await ctx.telegram.editMessageText(sendingMsg.chat.id, sendingMsg.message_id, null, text, extra);
+    } catch (e) { /* محدودیت تلگرام — ادامه با پیام تازه */ }
+  }
+  return ctx.reply(text, extra);
+}
+
+// ارسال واقعی یک کد تازه (هم برای اولین بار بعد از دریافت شماره، هم برای «ارسال مجدد» تاییدشده).
+// فقط وقتی صدا زده شود که قرار است واقعاً یک پیامک جدید ارسال شود — نه صرفاً برای نمایش دوباره‌ی مرحله.
+async function triggerOtpSend(ctx, lang, telegramId, phone) {
+  const sendingMsg = await ctx.reply(i18n.t(lang, 'otp.sending')).catch(() => null);
+
+  const localPhone = toIranLocalMobile(phone);
+  if (!localPhone) {
+    console.error('[registration] شماره‌ی کاربر', telegramId, 'به فرمت محلی ایران قابل‌تبدیل نیست؛ ارسال OTP لغو شد.');
+    return editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.send_failed'), otpResendKeyboard(lang));
+  }
+
+  const code = generateOtpCode();
+  let sendResult;
+  try {
+    sendResult = await sendOtpPatternSms(localPhone, code);
+  } catch (e) {
+    // خطای پیکربندی (ENV نبود): طبق سند باید بلافاصله و واضح متوقف شود — بدون retry و بدون حدس.
+    console.error('[registration] خطای پیکربندی سرویس پیامک هنگام ارسال OTP به کاربر', telegramId, ':', e.message);
+    sendResult = { success: false };
+  }
+
+  if (!sendResult.success) {
+    console.error('[registration] ارسال کد تأیید برای کاربر', telegramId, 'ناموفق بود:', sendResult.error || '(خطای پیکربندی)');
+    return editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.send_failed'), otpResendKeyboard(lang));
+  }
+
+  const now = Date.now();
+  await pool.query(
+    `UPDATE users SET registration_data = registration_data || $2::jsonb
+      WHERE telegram_id = $1 AND registration_step = 'otp'`,
+    [String(telegramId), JSON.stringify({
+      otp_hash: hashOtpCode(code),
+      otp_expires_at: otpExpiresAt(now),
+      otp_last_sent_at: new Date(now).toISOString()
+    })]
+  );
+
+  return editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.sent'), otpResendKeyboard(lang));
+}
+
+// نمایش دوباره‌ی مرحله‌ی OTP بدون ارسال پیامک جدید (مثلاً بعد از ری‌استارت ربات یا /start دوباره وسط فرایند).
+async function sendOtpWaitingPrompt(ctx, lang) {
+  return ctx.reply(i18n.t(lang, 'otp.waiting'), otpResendKeyboard(lang));
 }
 
 async function sendNameStep(ctx, lang) {
@@ -101,7 +159,7 @@ function wait(ms) {
 }
 
 async function runProcessingAndFinalize(ctx, user, { animate }) {
-  const lang = i18n.normalizeLang(user.language) || 'en';
+  const lang = LANG;
   let chatId, msgId;
   try {
     const sent = await ctx.reply(i18n.t(lang, 'review.step1'));
@@ -198,23 +256,18 @@ async function finalizeRegistration(ctx, user, lang, editTo) {
 // ==================== ارسال پیام متناسب با هر مرحله ====================
 async function sendStepPrompt(ctx, lang, step) {
   if (step === 'phone') return sendPhoneStep(ctx, lang);
+  if (step === 'otp') return sendOtpWaitingPrompt(ctx, lang);
   if (step === 'name') return sendNameStep(ctx, lang);
   if (step === 'national_id') return sendNationalIdStep(ctx, lang);
   if (step === 'card') return sendCardStep(ctx, lang);
   return null;
 }
 
-// نمایش «همین الان دقیقاً کجای مسیر هستی» — هم از /start، هم بعد از تغییر زبان، هم از دکمه‌ی Home،
-// هم از دروازه‌ی دسترسی خرید/فروش صدا زده می‌شود؛ هیچ داده‌ای پاک نمی‌کند.
+// نمایش «همین الان دقیقاً کجای مسیر هستی» — هم از /start، هم از دکمه‌ی Home، هم از دروازه‌ی دسترسی
+// خرید/فروش صدا زده می‌شود؛ هیچ داده‌ای پاک نمی‌کند.
 async function renderCurrentState(ctx, user) {
   const state = classifyUserState(user);
 
-  if (state.kind === 'no_language') return sendLanguagePicker(ctx);
-  if (state.kind === 'bad_language') {
-    // زبان ذخیره‌شده دیگر پشتیبانی نمی‌شود (داده‌ی خراب/قدیمی) — دوباره از کاربر می‌پرسیم
-    console.error('[registration] زبان ذخیره‌شده‌ی نامعتبر برای کاربر', ctx.from.id, ':', state.rawLanguage);
-    return sendLanguagePicker(ctx);
-  }
   if (state.kind === 'rules') return sendRulesStep(ctx, state.lang);
   if (state.kind === 'processing') return runProcessingAndFinalize(ctx, user, { animate: false });
   if (state.kind === 'completed') {
@@ -234,10 +287,9 @@ async function requireCompletedRegistration(ctx) {
   const user = await getUser(ctx.from.id);
   if (user && user.registration_step === 'completed') return { ok: true, user };
 
-  const lang = (user && i18n.normalizeLang(user.language)) || 'en';
-  try { await ctx.reply(i18n.t(lang, 'access.registration_required')); } catch (e) {}
+  try { await ctx.reply(i18n.t(LANG, 'access.registration_required')); } catch (e) {}
   if (user) await renderCurrentState(ctx, user);
-  else await sendLanguagePicker(ctx);
+  else await sendRulesStep(ctx, LANG);
   return { ok: false, user };
 }
 
@@ -254,7 +306,7 @@ module.exports = function registerRegistrationHandlers(bot) {
     }
 
     if (!user) {
-      await createUser(userId, null, null, null, null, referrerId);
+      await createUser(userId, null, null, null, LANG, referrerId);
       user = await getUser(userId);
     }
 
@@ -272,77 +324,41 @@ module.exports = function registerRegistrationHandlers(bot) {
     return renderCurrentState(ctx, user);
   });
 
-  // انتخاب/تغییر زبان — یک هندلر برای هر دو حالت: اولین انتخاب (کاربر تازه) و تغییر زبان وسط مسیر.
-  // اطلاعات ثبت‌نام و مرحله‌ی فعلی هرگز با تغییر زبان پاک نمی‌شوند؛ فقط خودِ زبان عوض و همان مرحله
-  // دوباره (این‌بار به زبان جدید) نمایش داده می‌شود.
-  bot.action(/^lang_(fa|en|tr)$/, async (ctx) => {
-    const lang = ctx.match[1];
-    const userId = ctx.from.id;
-    ctx.answerCbQuery();
-    try { await ctx.deleteMessage(); } catch (e) {}
-
-    const before = await getUser(userId);
-    const isFirstPick = !before || !before.language;
-    const fields = isFirstPick ? ['language = $1', "registration_step = 'rules'"] : ['language = $1'];
-    const upd = await pool.query(
-      `UPDATE users SET ${fields.join(', ')} WHERE telegram_id = $2 RETURNING *`,
-      [lang, String(userId)]
-    );
-    const user = upd.rows[0] || await getUser(userId);
-    return renderCurrentState(ctx, user);
-  });
-
-  // دکمه‌ی «🌐» برای تغییر زبان از وسط هر مرحله‌ای (رفع نیاز: تغییر زبان بدون پاک شدن داده)
-  bot.action('onboard_lang_menu', async (ctx) => {
-    ctx.answerCbQuery();
-    try { await ctx.deleteMessage(); } catch (e) {}
-    return sendLanguagePicker(ctx);
-  });
-
   bot.action('rules_accept', async (ctx) => {
     const userId = ctx.from.id;
     ctx.answerCbQuery();
     try { await ctx.deleteMessage(); } catch (e) {}
 
-    const user = await getUser(userId);
-    const lang = user && i18n.normalizeLang(user.language);
-    if (!lang) return sendLanguagePicker(ctx);
-
-    const resolved = resolveRules(lang, getText);
-    if (!resolved.ok) return sendRulesStep(ctx, lang); // دوباره خطای پیکربندی را نشان بده
+    const resolved = resolveRules(LANG, getText);
+    if (!resolved.ok) return sendRulesStep(ctx, LANG); // دوباره خطای پیکربندی را نشان بده
 
     await pool.query(
       `UPDATE users SET rules_accepted_at = NOW(), rules_version = $2, registration_step = 'phone'
         WHERE telegram_id = $1`,
       [String(userId), resolved.version]
     );
-    return sendPhoneStep(ctx, lang);
+    return sendPhoneStep(ctx, LANG);
   });
 
   bot.action('rules_decline', async (ctx) => {
     ctx.answerCbQuery();
     try { await ctx.deleteMessage(); } catch (e) {}
-    const user = await getUser(ctx.from.id);
-    const lang = (user && i18n.normalizeLang(user.language)) || 'en';
-    return ctx.reply(i18n.t(lang, 'rules.declined'), {
-      reply_markup: { inline_keyboard: [[{ text: i18n.t(lang, 'rules.show_again'), callback_data: 'rules_show_again' }]] }
+    return ctx.reply(i18n.t(LANG, 'rules.declined'), {
+      reply_markup: { inline_keyboard: [[{ text: i18n.t(LANG, 'rules.show_again'), callback_data: 'rules_show_again' }]] }
     });
   });
 
   bot.action('rules_show_again', async (ctx) => {
     ctx.answerCbQuery();
     try { await ctx.deleteMessage(); } catch (e) {}
-    const user = await getUser(ctx.from.id);
-    const lang = (user && i18n.normalizeLang(user.language)) || null;
-    if (!lang) return sendLanguagePicker(ctx);
-    return sendRulesStep(ctx, lang);
+    return sendRulesStep(ctx, LANG);
   });
 
   // ==================== شماره همراه (فقط از طریق دکمه‌ی رسمی تلگرام) ====================
   bot.on('contact', async (ctx, next) => {
     const user = await getUser(ctx.from.id);
     if (!user || user.registration_step !== 'phone') return next();
-    const lang = i18n.normalizeLang(user.language) || 'en';
+    const lang = LANG;
 
     if (ctx.message.contact.user_id !== ctx.from.id) {
       return ctx.reply(i18n.t(lang, 'phone.invalid_owner'));
@@ -366,18 +382,44 @@ module.exports = function registerRegistrationHandlers(bot) {
 
     // Contact مالکیت‌دار تلگرام مرجع نهایی شماره است؛ شماره‌ی تایپ‌شده در Mini App
     // صرفاً پیش‌ورودی است و در صورت اختلاف، Contact معتبر جایگزین آن می‌شود.
-    await pool.query(
+    const upd = await pool.query(
       `UPDATE users
           SET registration_data = registration_data || $2::jsonb,
-              registration_step = 'name',
+              registration_step = 'otp',
               webapp_pending_phone = NULL
-        WHERE telegram_id = $1 AND registration_step = 'phone'`,
+        WHERE telegram_id = $1 AND registration_step = 'phone'
+        RETURNING *`,
       [String(ctx.from.id), JSON.stringify({ phone: phoneCheck.value })]
     );
+    if (upd.rows.length === 0) {
+      // رقابت هم‌زمان (مثلاً دوبار پشت‌سرهم دکمه‌ی Contact زده شده) — وضعیت واقعی فعلی را نشان بده، چیزی حدس نزن.
+      const fresh = await getUser(ctx.from.id);
+      return renderCurrentState(ctx, fresh);
+    }
     if (miniAppPhoneMismatch) {
       await ctx.reply('ℹ️ شماره‌ای که در مینی‌آپ وارد کرده بودید با شماره Contact متفاوت بود. برای حفظ امنیت، شماره رسمی تأییدشده تلگرام به‌عنوان شماره حساب ثبت شد.');
     }
-    return sendNameStep(ctx, lang);
+    return triggerOtpSend(ctx, lang, ctx.from.id, phoneCheck.value);
+  });
+
+  // ==================== ارسال مجدد کد OTP ====================
+  bot.action('otp_resend', async (ctx) => {
+    const lang = LANG;
+    ctx.answerCbQuery();
+
+    const user = await getUser(ctx.from.id);
+    if (!user || user.registration_step !== 'otp') {
+      // دکمه‌ی قدیمی/نامرتبط با وضعیت فعلی کاربر — چیزی تغییر نده، فقط وضعیت واقعی را نشان بده.
+      return renderCurrentState(ctx, user);
+    }
+
+    const data = user.registration_data || {};
+    const remainingMs = resendCooldownRemainingMs(data.otp_last_sent_at);
+    if (remainingMs > 0) {
+      return ctx.reply(i18n.t(lang, 'otp.resend_cooldown', { seconds: Math.ceil(remainingMs / 1000) }));
+    }
+
+    return triggerOtpSend(ctx, lang, ctx.from.id, data.phone);
   });
 
   // ==================== ورودی‌های متنی مسیر ثبت‌نام ====================
@@ -388,16 +430,39 @@ module.exports = function registerRegistrationHandlers(bot) {
     const raw = ctx.message.text || '';
     if (raw.startsWith('/')) return next(); // دستورها (مثل /start) جای دیگری پردازش می‌شوند
 
-    if (!user.language) return next(); // هنوز زبانی انتخاب نشده؛ فقط با دکمه قابل انتخاب است
-
-    const lang = i18n.normalizeLang(user.language);
-    if (!lang) return next();
-
+    const lang = LANG;
     const step = user.registration_step;
 
     if (!step || step === 'rules') { return sendRulesStep(ctx, lang); }
 
     if (step === 'phone') { return ctx.reply(i18n.t(lang, 'phone.use_button')); }
+
+    if (step === 'otp') {
+      const digits = extractDigitsStrict(raw);
+      if (!digits || digits.length !== 6) {
+        return ctx.reply(i18n.t(lang, 'otp.format'));
+      }
+      const data = user.registration_data || {};
+      if (isOtpExpired(data.otp_expires_at)) {
+        return ctx.reply(i18n.t(lang, 'otp.expired'), otpResendKeyboard(lang));
+      }
+      if (!isOtpMatch(digits, data.otp_hash)) {
+        return ctx.reply(i18n.t(lang, 'otp.invalid'), otpResendKeyboard(lang));
+      }
+      const upd = await pool.query(
+        `UPDATE users
+            SET registration_data = (registration_data - 'otp_hash' - 'otp_expires_at' - 'otp_last_sent_at'),
+                registration_step = 'name'
+          WHERE telegram_id = $1 AND registration_step = 'otp'
+          RETURNING *`,
+        [String(ctx.from.id)]
+      );
+      if (upd.rows.length === 0) {
+        const fresh = await getUser(ctx.from.id);
+        return renderCurrentState(ctx, fresh);
+      }
+      return sendNameStep(ctx, lang);
+    }
 
     if (step === 'name') {
       const res = validateFullName(raw);
