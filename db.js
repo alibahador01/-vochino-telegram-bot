@@ -24,8 +24,12 @@ async function getUserById(telegramId) {
 }
 
 async function createUser(telegramId, phone, fullName, cardNumber, language = 'fa', referrerId = null) {
+  // registration_step از همین ابتدا صریحاً 'phone' ثبت می‌شود (نه خالی/NULL): مسیر ثبت‌نام با شماره
+  // همراه شروع می‌شود، نه قوانین (قوانین حالا بعد از تأیید OTP نشان داده می‌شود — نگاه کن به
+  // handlers/registrationState.js). ثبت صریح این مقدار باعث می‌شود شرط‌های بعدی روی ستون واقعی
+  // دیتابیس (مثلاً در handler «contact») از همان ابتدا با وضعیت کاربر هم‌خوان باشند.
   const res = await pool.query(
-    'INSERT INTO users (telegram_id, phone, full_name, card_number, language, referrer_id, registered_at) VALUES ($1, $2, $3, $4, $5, $6, NOW()) ON CONFLICT (telegram_id) DO NOTHING RETURNING *',
+    "INSERT INTO users (telegram_id, phone, full_name, card_number, language, referrer_id, registered_at, registration_step) VALUES ($1, $2, $3, $4, $5, $6, NOW(), 'phone') ON CONFLICT (telegram_id) DO NOTHING RETURNING *",
     [String(telegramId), phone, fullName, cardNumber, language, referrerId]
   );
   if (res.rows[0]) return res.rows[0];
@@ -1147,8 +1151,9 @@ async function initDb() {
     'ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_counted BOOLEAN DEFAULT FALSE',
 
     // ==================== وضعیت پایدار ثبت‌نام (مسیر ورود یکپارچه) ====================
-    // registration_step: rules | phone | name | national_id | card | processing | completed
-    //   (NULL = هنوز وارد مسیر جدید نشده؛ در کد، از روی language/rules_accepted_at مشتق می‌شود)
+    // registration_step: phone | otp | rules | name | national_id | card | processing | completed
+    //   (NULL = هنوز وارد مسیر جدید نشده؛ در کد به‌عنوان مرحله‌ی «phone» در نظر گرفته می‌شود —
+    //   نگاه کن به classifyUserState در handlers/registrationState.js)
     // registration_data: اطلاعات موقت مراحل (phone/full_name/national_id/card) تا لحظه‌ی تکمیل واقعی؛
     //   فقط در همان لحظه به ستون‌های اصلی منتقل و این ستون خالی می‌شود.
     'ALTER TABLE users ADD COLUMN IF NOT EXISTS registration_step TEXT',
