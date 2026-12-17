@@ -141,7 +141,7 @@ module.exports = function registerBuyHandlers(bot) {
     if (!limitCheck.ok) {
       delete sessions[ctx.from.id];
       const limitUser = await getUser(ctx.from.id);
-      const limitLang = i18n.normalizeLang(limitUser && limitUser.language) || 'en';
+      const limitLang = i18n.normalizeLang(limitUser && limitUser.language) || 'fa';
       // ⚠️ پیام باید بر اساس سطح واقعی کاربر باشد: برای کاربر «طلایی» که به سقف روزانه‌اش
       // رسیده، دیگه سطح بالاتری برای پیشنهاد نیست (قبلاً این پیام همیشه «نقره‌ای» می‌گفت
       // و دکمه‌ی «احراز طلایی» رو حتی به کاربر طلایی هم نشون می‌داد).
