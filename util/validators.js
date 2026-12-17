@@ -103,6 +103,26 @@ function normalizePhone(input) {
   return { ok: true, value: '+' + digits };
 }
 
+// ==================== تبدیل به فرمت محلی ایران (برای ارسال پیامک) ====================
+// ورودی: شماره‌ی ذخیره‌شده (خروجی normalizePhone، یعنی با + و بدون فاصله) که بسته به کلاینت تلگرام
+// ممکن است به چند شکل رسیده باشد: با پیش‌شماره‌ی کشور (98912...)، با صفر محلی (09123456789) یا بدون
+// صفر و بدون پیش‌شماره (9123456789). خروجی: دقیقاً ۱۱ رقم با صفر ابتدایی (09xxxxxxxxx) — فرمتی که
+// سرویس پیامک پترن فراز اس‌ام‌اس می‌خواهد. اگر شماره به هیچ‌کدام از این الگوهای شناخته‌شده نخورد،
+// null برمی‌گردد (هیچ‌وقت فرمت حدسی ساخته نمی‌شود).
+function toIranLocalMobile(input) {
+  const digits = normalizeDigits(input).replace(/\D/g, '');
+  let local = null;
+  if (digits.length === 12 && digits.startsWith('98') && digits[2] === '9') {
+    local = '0' + digits.slice(2); // 98912xxxxxxx → 0912xxxxxxx
+  } else if (digits.length === 11 && digits.startsWith('09')) {
+    local = digits; // از قبل فرمت محلی است
+  } else if (digits.length === 10 && digits.startsWith('9')) {
+    local = '0' + digits; // 912xxxxxxx → 0912xxxxxxx
+  }
+  if (!local || !/^09\d{9}$/.test(local)) return null;
+  return local;
+}
+
 // ==================== لینک کانال/گروه تلگرام ====================
 // فقط لینک‌های واقعی تلگرام پذیرفته می‌شود؛ @username هم به لینک t.me تبدیل می‌شود. در غیر این‌صورت null.
 function normalizeTelegramLink(input) {
@@ -134,5 +154,6 @@ module.exports = {
   normalizeName,
   validateFullName,
   normalizePhone,
+  toIranLocalMobile,
   normalizeTelegramLink
 };
