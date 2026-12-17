@@ -1,53 +1,68 @@
 // tests/registration-state.test.js
-// این فایل دقیقاً «منطق تصمیم‌گیری» پشت سناریوهای الزامی سند را تست می‌کند — بدون دیتابیس/تلگرام،
+// این فایل دقیقاً «منطق تصمیم‌گیری» پشت سناریوهای ثبت‌نام را تست می‌کند — بدون دیتابیس/تلگرام،
 // چون classifyUserState هیچ I/O ندارد (نگاه کن به handlers/registrationState.js).
+//
+// ⚠️ انتخاب زبان از پروژه حذف شده: دیگر هیچ حالت no_language/bad_language وجود ندارد و ربات برای
+// همه‌ی کاربران (تازه‌وارد یا قدیمی با هر مقدار زبان ذخیره‌شده‌ای) همیشه فارسی است. همچنین مرحله‌ی
+// جدید «otp» (تأیید کد پیامکی) بین «phone» و «name» اضافه شده است.
 const assert = require('assert');
-const { classifyUserState, pickBackStepForMissingFields } = require('../handlers/registrationState');
+const { classifyUserState, pickBackStepForMissingFields, LANG, KNOWN_STEPS } = require('../handlers/registrationState');
 
 module.exports = function run(t) {
-  t('کاربر تازه (بدون زبان) → انتخاب زبان', () => {
-    assert.strictEqual(classifyUserState(null).kind, 'no_language');
-    assert.strictEqual(classifyUserState({ language: null }).kind, 'no_language');
+  t('LANG همیشه fa است و otp جزو مراحل شناخته‌شده است', () => {
+    assert.strictEqual(LANG, 'fa');
+    assert.deepStrictEqual(KNOWN_STEPS, ['phone', 'otp', 'name', 'national_id', 'card']);
   });
 
-  t('زبان انتخاب‌شده ولی قوانین هنوز پذیرفته نشده → نمایش قوانین', () => {
-    assert.strictEqual(classifyUserState({ language: 'fa', registration_step: null }).kind, 'rules');
-    assert.strictEqual(classifyUserState({ language: 'en', registration_step: 'rules' }).kind, 'rules');
+  t('کاربر تازه (هنوز در دیتابیس نیست) → نمایش قوانین، مستقیم به فارسی (بدون پرسش زبان)', () => {
+    const s = classifyUserState(null);
+    assert.strictEqual(s.kind, 'rules');
+    assert.strictEqual(s.lang, 'fa');
   });
 
-  t('هر مرحله‌ی شناخته‌شده (شماره/نام/کدملی/کارت) درست تشخیص داده می‌شود', () => {
-    for (const step of ['phone', 'name', 'national_id', 'card']) {
-      const s = classifyUserState({ language: 'fa', registration_step: step });
+  t('قوانین هنوز پذیرفته نشده (registration_step خالی/rules) → نمایش قوانین', () => {
+    assert.strictEqual(classifyUserState({ registration_step: null }).kind, 'rules');
+    assert.strictEqual(classifyUserState({ registration_step: 'rules' }).kind, 'rules');
+  });
+
+  t('هر مرحله‌ی شناخته‌شده (شماره/otp/نام/کدملی/کارت) درست تشخیص داده می‌شود', () => {
+    for (const step of ['phone', 'otp', 'name', 'national_id', 'card']) {
+      const s = classifyUserState({ registration_step: step });
       assert.strictEqual(s.kind, 'step');
       assert.strictEqual(s.step, step);
+      assert.strictEqual(s.lang, 'fa');
     }
   });
 
   t('کاربر وسط «بررسی» (processing) → ادامه‌ی بررسی، نه نمایش دوباره‌ی مراحل قبلی', () => {
-    assert.strictEqual(classifyUserState({ language: 'tr', registration_step: 'processing' }).kind, 'processing');
+    assert.strictEqual(classifyUserState({ registration_step: 'processing' }).kind, 'processing');
   });
 
-  t('کاربر تکمیل‌شده → مستقیم منوی اصلی (سناریوی الزامی سند)', () => {
-    assert.strictEqual(classifyUserState({ language: 'fa', registration_step: 'completed' }).kind, 'completed');
+  t('کاربر تکمیل‌شده → مستقیم منوی اصلی', () => {
+    assert.strictEqual(classifyUserState({ registration_step: 'completed' }).kind, 'completed');
   });
 
   t('ری‌استارت وسط ثبت‌نام: فقط از روی ستون‌های دیتابیس (بدون session حافظه‌ای) مرحله‌ی درست تشخیص داده می‌شود', () => {
     // شبیه‌سازی: کاربر در مرحله‌ی کد ملی بود، ربات ری‌استارت شد، آبجکت session حافظه‌ای از بین رفت —
     // ولی چون classifyUserState فقط از ردیف دیتابیس می‌خواند، دقیقاً همان مرحله برمی‌گردد.
-    const userRowAfterRestart = { language: 'fa', registration_step: 'national_id', registration_data: { phone: '+98912', full_name: 'Ali Rezaei' } };
+    const userRowAfterRestart = { registration_step: 'national_id', registration_data: { phone: '09121234567', full_name: 'Ali Rezaei' } };
     const s = classifyUserState(userRowAfterRestart);
     assert.strictEqual(s.kind, 'step');
     assert.strictEqual(s.step, 'national_id');
   });
 
-  t('زبان ذخیره‌شده‌ی نامعتبر/قدیمی → دوباره انتخاب زبان (نه خطا، نه قفل‌شدن)', () => {
-    const s = classifyUserState({ language: 'de', registration_step: 'completed' });
-    assert.strictEqual(s.kind, 'bad_language');
+  t('مقدار قدیمی/نامعتبر زبان در دیتابیس (از قبل حذف چندزبانگی) هیچ تأثیری ندارد — همیشه فارسی', () => {
+    for (const legacyLang of ['en', 'tr', 'de', null, undefined]) {
+      const s = classifyUserState({ language: legacyLang, registration_step: 'completed' });
+      assert.strictEqual(s.kind, 'completed');
+      assert.strictEqual(s.lang, 'fa');
+    }
   });
 
-  t('registration_step خراب/ناشناخته → بازگشت امن به قوانین (unknown_step)', () => {
-    const s = classifyUserState({ language: 'fa', registration_step: 'totally_unexpected' });
+  t('registration_step خراب/ناشناخته → بازگشت امن (unknown_step)، نه کرش', () => {
+    const s = classifyUserState({ registration_step: 'totally_unexpected' });
     assert.strictEqual(s.kind, 'unknown_step');
+    assert.strictEqual(s.step, 'totally_unexpected');
   });
 
   t('نهایی‌سازی با داده‌ی ناقص، به اولین فیلد مفقود (به ترتیب واقعی مسیر) برمی‌گردد', () => {
