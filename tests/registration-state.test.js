@@ -14,14 +14,20 @@ module.exports = function run(t) {
     assert.deepStrictEqual(KNOWN_STEPS, ['phone', 'otp', 'name', 'national_id', 'card']);
   });
 
-  t('کاربر تازه (هنوز در دیتابیس نیست) → نمایش قوانین، مستقیم به فارسی (بدون پرسش زبان)', () => {
+  t('کاربر تازه (هنوز در دیتابیس نیست) → مستقیم مرحله‌ی شماره همراه (نه قوانین)، به فارسی', () => {
     const s = classifyUserState(null);
-    assert.strictEqual(s.kind, 'rules');
+    assert.strictEqual(s.kind, 'step');
+    assert.strictEqual(s.step, 'phone');
     assert.strictEqual(s.lang, 'fa');
   });
 
-  t('قوانین هنوز پذیرفته نشده (registration_step خالی/rules) → نمایش قوانین', () => {
-    assert.strictEqual(classifyUserState({ registration_step: null }).kind, 'rules');
+  t('registration_step خالی (NULL) → مستقیم مرحله‌ی شماره همراه (نه قوانین)', () => {
+    const s = classifyUserState({ registration_step: null });
+    assert.strictEqual(s.kind, 'step');
+    assert.strictEqual(s.step, 'phone');
+  });
+
+  t('registration_step صریحاً «rules» (بعد از تأیید OTP) → نمایش قوانین', () => {
     assert.strictEqual(classifyUserState({ registration_step: 'rules' }).kind, 'rules');
   });
 
