@@ -57,7 +57,7 @@ module.exports = function registerSellHandlers(bot) {
 
     const limitCheck = await checkDailyLimit(ctx.from.id, effectiveUnitPrice);
     if (!limitCheck.ok) {
-      const limitLang = i18n.normalizeLang(user && user.language) || 'en';
+      const limitLang = i18n.normalizeLang(user && user.language) || 'fa';
       // ⚠️ پیام باید بر اساس سطح واقعی کاربر باشد: برای کاربر «طلایی» که به سقف روزانه‌اش
       // رسیده، دیگه سطح بالاتری برای پیشنهاد نیست (قبلاً این پیام همیشه «نقره‌ای» می‌گفت
       // و دکمه‌ی «احراز طلایی» رو حتی به کاربر طلایی هم نشون می‌داد).
