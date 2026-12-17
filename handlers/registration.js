@@ -1,6 +1,10 @@
 // handlers/registration.js
-// مسیر یکپارچه‌ی ورود کاربر: نمایش قوانین ← پذیرش قوانین ← شماره همراه ← تأیید کد پیامکی (OTP) ←
+// مسیر یکپارچه‌ی ورود کاربر: شماره همراه ← تأیید کد پیامکی (OTP) ← نمایش قوانین ← پذیرش قوانین ←
 // نام و نام خانوادگی ← کد ملی ← شماره کارت بانکی ← بررسی (۳ مرحله، حدود ۱۵ ثانیه) ← نتیجه ← منوی اصلی.
+//
+// ⚠️ ترتیب اصلاح‌شده (قبلاً قوانین اولین چیزی بود که کاربر می‌دید): اول شماره‌ی همراه گرفته و با کد
+// پیامکی تأیید می‌شود، بعد قوانین نشان داده می‌شود. دلیل: کاربر تازه‌وارد نباید با یک متن طولانیِ
+// قوانین روبه‌رو شود؛ پیام خوش‌آمد + درخواست شماره باید اولین چیزی باشد که می‌بیند.
 //
 // ⚠️ ربات فقط فارسی است (انتخاب زبان از پروژه حذف شده — کاربر هیچ‌وقت گزینه‌ی انتخاب زبان نمی‌بیند؛
 // حتی کاربرانی که در نسخه‌ی قدیمی‌تر پروژه زبان دیگری انتخاب کرده بودند، از همین مرحله به بعد فارسی
@@ -12,7 +16,7 @@
 // rules_version). این یعنی: اگر ربات وسط ثبت‌نام کاربر Restart شود، یا کاربر /start را وسط فرایند دوباره
 // بزند، یا دکمه را دوبار بزند، چیزی گم یا دوبار ثبت نمی‌شود.
 //
-// ⚠️ مرحله‌ی «otp»: بین «phone» و «name» قرار دارد. کد تأیید ۶ رقمی هیچ‌وقت به‌صورت متن ساده در
+// ⚠️ مرحله‌ی «otp»: بین «phone» و «rules» قرار دارد. کد تأیید ۶ رقمی هیچ‌وقت به‌صورت متن ساده در
 // دیتابیس یا لاگ ذخیره نمی‌شود — فقط هش یک‌طرفه‌ی آن (util/otp.js) داخل همان registration_data موقت
 // نگه داشته می‌شود و با تکمیل این مرحله (موفق یا با حرکت به مرحله‌ی بعد) پاک می‌شود. ارسال واقعی
 // پیامک از طریق farazSms.js (سرویس پترن فراز اس‌ام‌اس) انجام می‌شود.
@@ -133,12 +137,32 @@ async function triggerOtpSend(ctx, lang, telegramId, phone) {
     })]
   );
 
-  return editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.sent'), otpResendKeyboard(lang));
+  const finalMsg = await editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.sent'), otpResendKeyboard(lang));
+
+  // شناسه‌ی همین پیام («کد ارسال شد» + دکمه‌ی ارسال مجدد) را نگه می‌داریم تا با ورود درست کد، این
+  // پیام که دیگر هیچ کاربردی ندارد از صفحه پاک شود (رفع درخواست: «چیزهای بی‌دردبخور روی صفحه نماند»).
+  if (finalMsg && finalMsg.message_id) {
+    await pool.query(
+      `UPDATE users SET registration_data = registration_data || $2::jsonb
+        WHERE telegram_id = $1 AND registration_step = 'otp'`,
+      [String(telegramId), JSON.stringify({ otp_prompt_message_id: finalMsg.message_id })]
+    ).catch((e) => console.error('[registration] ذخیره‌ی شناسه‌ی پیام OTP برای کاربر', telegramId, 'ناموفق بود:', e.message));
+  }
+
+  return finalMsg;
 }
 
 // نمایش دوباره‌ی مرحله‌ی OTP بدون ارسال پیامک جدید (مثلاً بعد از ری‌استارت ربات یا /start دوباره وسط فرایند).
 async function sendOtpWaitingPrompt(ctx, lang) {
-  return ctx.reply(i18n.t(lang, 'otp.waiting'), otpResendKeyboard(lang));
+  const msg = await ctx.reply(i18n.t(lang, 'otp.waiting'), otpResendKeyboard(lang));
+  if (msg && msg.message_id) {
+    await pool.query(
+      `UPDATE users SET registration_data = registration_data || $2::jsonb
+        WHERE telegram_id = $1 AND registration_step = 'otp'`,
+      [String(ctx.from.id), JSON.stringify({ otp_prompt_message_id: msg.message_id })]
+    ).catch((e) => console.error('[registration] ذخیره‌ی شناسه‌ی پیام OTP (waiting) برای کاربر', ctx.from.id, 'ناموفق بود:', e.message));
+  }
+  return msg;
 }
 
 async function sendNameStep(ctx, lang) {
@@ -288,8 +312,7 @@ async function requireCompletedRegistration(ctx) {
   if (user && user.registration_step === 'completed') return { ok: true, user };
 
   try { await ctx.reply(i18n.t(LANG, 'access.registration_required')); } catch (e) {}
-  if (user) await renderCurrentState(ctx, user);
-  else await sendRulesStep(ctx, LANG);
+  await renderCurrentState(ctx, user);
   return { ok: false, user };
 }
 
@@ -333,11 +356,11 @@ module.exports = function registerRegistrationHandlers(bot) {
     if (!resolved.ok) return sendRulesStep(ctx, LANG); // دوباره خطای پیکربندی را نشان بده
 
     await pool.query(
-      `UPDATE users SET rules_accepted_at = NOW(), rules_version = $2, registration_step = 'phone'
+      `UPDATE users SET rules_accepted_at = NOW(), rules_version = $2, registration_step = 'name'
         WHERE telegram_id = $1`,
       [String(userId), resolved.version]
     );
-    return sendPhoneStep(ctx, LANG);
+    return sendNameStep(ctx, LANG);
   });
 
   bot.action('rules_decline', async (ctx) => {
@@ -357,7 +380,10 @@ module.exports = function registerRegistrationHandlers(bot) {
   // ==================== شماره همراه (فقط از طریق دکمه‌ی رسمی تلگرام) ====================
   bot.on('contact', async (ctx, next) => {
     const user = await getUser(ctx.from.id);
-    if (!user || user.registration_step !== 'phone') return next();
+    // 'phone' مرحله‌ی پیش‌فرض/ضمنی هم هست (کاربر تازه یا ردیف قدیمی بدون registration_step)؛
+    // طبق همان منطقی که classifyUserState تشخیص می‌دهد، نه فقط رشته‌ی دقیق 'phone'.
+    const state = user ? classifyUserState(user) : null;
+    if (!user || !(state.kind === 'step' && state.step === 'phone')) return next();
     const lang = LANG;
 
     if (ctx.message.contact.user_id !== ctx.from.id) {
@@ -387,7 +413,7 @@ module.exports = function registerRegistrationHandlers(bot) {
           SET registration_data = registration_data || $2::jsonb,
               registration_step = 'otp',
               webapp_pending_phone = NULL
-        WHERE telegram_id = $1 AND registration_step = 'phone'
+        WHERE telegram_id = $1 AND (registration_step = 'phone' OR registration_step IS NULL)
         RETURNING *`,
       [String(ctx.from.id), JSON.stringify({ phone: phoneCheck.value })]
     );
@@ -433,9 +459,9 @@ module.exports = function registerRegistrationHandlers(bot) {
     const lang = LANG;
     const step = user.registration_step;
 
-    if (!step || step === 'rules') { return sendRulesStep(ctx, lang); }
+    if (!step || step === 'phone') { return ctx.reply(i18n.t(lang, 'phone.use_button')); }
 
-    if (step === 'phone') { return ctx.reply(i18n.t(lang, 'phone.use_button')); }
+    if (step === 'rules') { return sendRulesStep(ctx, lang); }
 
     if (step === 'otp') {
       const digits = extractDigitsStrict(raw);
@@ -451,8 +477,8 @@ module.exports = function registerRegistrationHandlers(bot) {
       }
       const upd = await pool.query(
         `UPDATE users
-            SET registration_data = (registration_data - 'otp_hash' - 'otp_expires_at' - 'otp_last_sent_at'),
-                registration_step = 'name'
+            SET registration_data = (registration_data - 'otp_hash' - 'otp_expires_at' - 'otp_last_sent_at' - 'otp_prompt_message_id'),
+                registration_step = 'rules'
           WHERE telegram_id = $1 AND registration_step = 'otp'
           RETURNING *`,
         [String(ctx.from.id)]
@@ -461,7 +487,11 @@ module.exports = function registerRegistrationHandlers(bot) {
         const fresh = await getUser(ctx.from.id);
         return renderCurrentState(ctx, fresh);
       }
-      return sendNameStep(ctx, lang);
+      // پیام «کد ارسال شد / در انتظار کد» دیگر کاربردی ندارد — از صفحه پاک می‌شود.
+      if (data.otp_prompt_message_id) {
+        try { await ctx.telegram.deleteMessage(ctx.chat.id, data.otp_prompt_message_id); } catch (e) {}
+      }
+      return sendRulesStep(ctx, lang);
     }
 
     if (step === 'name') {
