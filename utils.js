@@ -63,7 +63,7 @@ const MENU_BUTTON_I18N_KEY = {
 async function showMainMenu(ctx) {
   const isAdmin = ADMIN_IDS.includes(Number(ctx.from.id));
   const user = await getUser(ctx.from.id).catch(() => null);
-  const lang = i18n.normalizeLang(user && user.language) || 'en';
+  const lang = i18n.normalizeLang(user && user.language) || 'fa';
 
   const buttons = mainMenuButtons.map(b => ({ key: b.key, text: i18n.t(lang, MENU_BUTTON_I18N_KEY[b.key]), url: b.url }));
 
