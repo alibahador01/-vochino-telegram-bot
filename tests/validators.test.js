@@ -95,4 +95,28 @@ module.exports = function run(t) {
     assert.strictEqual(v.normalizeTelegramLink(''), null);
     assert.strictEqual(v.normalizeTelegramLink(null), null);
   });
+
+  // ==================== toIranLocalMobile (برای سرویس پیامک پترن فراز اس‌ام‌اس) ====================
+  t('شماره‌ی ذخیره‌شده با پیش‌شماره‌ی کشور (+989...) به فرمت محلی ۰۹ تبدیل می‌شود', () => {
+    assert.strictEqual(v.toIranLocalMobile('+989123456789'), '09123456789');
+    assert.strictEqual(v.toIranLocalMobile('989123456789'), '09123456789');
+  });
+
+  t('شماره‌ای که از قبل فرمت محلی است (۰۹...) بدون تغییر پذیرفته می‌شود', () => {
+    assert.strictEqual(v.toIranLocalMobile('+09123456789'), '09123456789');
+    assert.strictEqual(v.toIranLocalMobile('09123456789'), '09123456789');
+  });
+
+  t('شماره بدون صفر و بدون پیش‌شماره (۹۱۲...) هم به فرمت محلی تبدیل می‌شود', () => {
+    assert.strictEqual(v.toIranLocalMobile('+9123456789'), '09123456789');
+    assert.strictEqual(v.toIranLocalMobile('9123456789'), '09123456789');
+  });
+
+  t('شماره با پیش‌شماره‌ی کشور اشتباه یا فرمت ناشناخته، null برمی‌گرداند (هیچ حدسی زده نمی‌شود)', () => {
+    assert.strictEqual(v.toIranLocalMobile('+988123456789'), null); // پیش‌شماره‌ی کشور اشتباه
+    assert.strictEqual(v.toIranLocalMobile('bad'), null);
+    assert.strictEqual(v.toIranLocalMobile(''), null);
+    assert.strictEqual(v.toIranLocalMobile(null), null);
+    assert.strictEqual(v.toIranLocalMobile('123'), null);
+  });
 };
