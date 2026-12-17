@@ -9,15 +9,22 @@
 // اصلاً به ستون user.language نگاه نمی‌کند و هیچ‌وقت حالت «زبان انتخاب نشده/نامعتبر» برنمی‌گرداند.
 const LANG = 'fa';
 
-// مرحله‌ی «otp» (تأیید شماره همراه با کد پیامکی) بین «phone» و «name» قرار می‌گیرد.
+// ⚠️ ترتیب مسیر (درخواست اصلاح‌شده): شماره همراه ← otp ← قوانین ← نام ← کد ملی ← کارت. یعنی اولین
+// چیزی که کاربر تازه‌وارد (یا هر کاربری که هنوز registration_step ندارد) می‌بیند «شماره همراه» است،
+// نه قوانین؛ قوانین فقط بعد از تأیید موفق OTP و فقط یک‌بار (به‌صورت مرحله‌ی صریح 'rules' در دیتابیس)
+// نشان داده می‌شود. مرحله‌ی «otp» بین «phone» و «rules» قرار می‌گیرد.
 const KNOWN_STEPS = ['phone', 'otp', 'name', 'national_id', 'card'];
 
 // ورودی: ردیف کاربر از دیتابیس (یا هر آبجکتی با همان شکل). خروجی: توصیف خالص وضعیت.
 function classifyUserState(user) {
-  if (!user) return { kind: 'rules', lang: LANG };
+  if (!user) return { kind: 'step', lang: LANG, step: 'phone' };
 
   const step = user.registration_step;
-  if (!step || step === 'rules') return { kind: 'rules', lang: LANG };
+  // بدون مقدار (کاربر تازه، یا ردیف قدیمی از قبل از این اصلاح) → مستقیم مرحله‌ی شماره همراه،
+  // نه قوانین. 'rules' فقط وقتی برگردانده می‌شود که صریحاً در دیتابیس ثبت شده باشد (یعنی OTP
+  // قبلاً با موفقیت تأیید شده و نوبت قوانین است).
+  if (!step) return { kind: 'step', lang: LANG, step: 'phone' };
+  if (step === 'rules') return { kind: 'rules', lang: LANG };
   if (step === 'processing') return { kind: 'processing', lang: LANG };
   if (step === 'completed') return { kind: 'completed', lang: LANG };
   if (KNOWN_STEPS.includes(step)) return { kind: 'step', lang: LANG, step };
