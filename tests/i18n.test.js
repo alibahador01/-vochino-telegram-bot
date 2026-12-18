@@ -61,7 +61,7 @@ module.exports = function run(t) {
 
   t('کلیدهای جدید OTP در دیکشنری فارسی موجودند', () => {
     for (const key of [
-      'otp.sending', 'otp.sent', 'otp.waiting', 'otp.resend_button',
+      'otp.sending', 'otp.sent', 'otp.waiting', 'otp.resend_button', 'otp.verified',
       'otp.resend_cooldown', 'otp.invalid', 'otp.expired', 'otp.format', 'otp.send_failed'
     ]) {
       assert.strictEqual(typeof fa[key], 'string', `کلید ${key} باید رشته باشد`);
