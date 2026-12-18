@@ -186,6 +186,21 @@ function lastSentWithCallback(callbackData) {
   });
 }
 
+// همین‌طور برای کیبورد سفارشی (غیر inline) پایین صفحه — دکمه‌ای با متن مشخص.
+function anySentWithReplyKeyboardButton(label) {
+  return sentMessages.some((m) => {
+    const kb = m.extra && m.extra.reply_markup && m.extra.reply_markup.keyboard;
+    return Array.isArray(kb) && kb.some((row) => row.some((btn) => btn.text === label));
+  });
+}
+
+function anySentWithInlineCallback(callbackData) {
+  return sentMessages.some((m) => {
+    const kb = m.extra && m.extra.reply_markup && m.extra.reply_markup.inline_keyboard;
+    return Array.isArray(kb) && kb.some((row) => row.some((btn) => btn.callback_data === callbackData));
+  });
+}
+
 module.exports = function run(t) {
   const handlers = { actions: {}, on: {} };
   const fakeBot = {
@@ -205,7 +220,7 @@ module.exports = function run(t) {
     assert.ok(welcome, 'پیام خوش‌آمد/درخواست شماره ارسال نشد');
   });
 
-  t('ارسال Contact در مرحله‌ی phone → مرحله otp و ارسال کد (پیام otp.sent ذخیره می‌شود)', async () => {
+  t('ارسال Contact در مرحله‌ی phone → مرحله otp، کیبورد پایین صفحه «ارسال مجدد» می‌شود (نه دکمه‌ی شیشه‌ای)', async () => {
     const ctx = makeCtx({ fromId: TG_ID, contact: { user_id: TG_ID, phone_number: '+989121234567' } });
     await handlers.on.contact(ctx, refuseNext);
     const user = await fakeGetUser(TG_ID);
@@ -213,9 +228,13 @@ module.exports = function run(t) {
     assert.ok(user.registration_data.phone, 'شماره در registration_data ذخیره نشد');
     assert.ok(lastOtpPlainCode && /^\d{6}$/.test(lastOtpPlainCode), 'کد OTP تولید/ارسال نشد');
     assert.ok(user.registration_data.otp_prompt_message_id, 'شناسه‌ی پیام OTP ذخیره نشد');
+    assert.ok(
+      anySentWithReplyKeyboardButton(i18n.t('fa', 'otp.resend_button')),
+      'کیبورد پایین صفحه با دکمه‌ی «ارسال مجدد» جایگزین نشد'
+    );
   });
 
-  t('ورود درست کد OTP → مرحله rules + پیام قبلیِ OTP از صفحه پاک می‌شود', async () => {
+  t('ورود درست کد OTP → مرحله rules + پیام قبلیِ OTP حذف و کیبورد پایین صفحه جمع می‌شود', async () => {
     const before = await fakeGetUser(TG_ID);
     const otpMsgId = before.registration_data.otp_prompt_message_id;
     await handlers.on.text(makeCtx({ fromId: TG_ID, text: lastOtpPlainCode }), refuseNext);
@@ -223,7 +242,56 @@ module.exports = function run(t) {
     assert.strictEqual(user.registration_step, 'rules');
     assert.ok(!('otp_hash' in user.registration_data), 'otp_hash پاک‌سازی نشد');
     assert.ok(deletedIds.has(otpMsgId), 'پیام «کد ارسال شد» حذف نشد');
+    const confirmMsg = lastSentContaining(i18n.t('fa', 'otp.verified'));
+    assert.ok(confirmMsg, 'پیام تأیید شماره (otp.verified) فرستاده نشد');
+    assert.strictEqual(confirmMsg.extra && confirmMsg.extra.reply_markup && confirmMsg.extra.reply_markup.remove_keyboard, true, 'کیبورد پایین صفحه جمع نشد');
     assert.ok(lastSentWithCallback('rules_accept'), 'قوانین بعد از otp موفق نشان داده نشد');
+  });
+
+  t('دکمه‌ی کیبوردِ «ارسال مجدد» داخل کول‌داون ۳ دقیقه، کد تازه نمی‌فرستد (نه هزینه‌ی اضافی پیامک)', async () => {
+    const TG3 = 555000115;
+    await handlers.start(makeCtx({ fromId: TG3 }));
+    await handlers.on.contact(makeCtx({ fromId: TG3, contact: { user_id: TG3, phone_number: '+989121234570' } }), refuseNext);
+    const before = await fakeGetUser(TG3);
+    const firstPromptId = before.registration_data.otp_prompt_message_id;
+
+    await handlers.on.text(makeCtx({ fromId: TG3, text: i18n.t('fa', 'otp.resend_button') }), refuseNext);
+
+    const after = await fakeGetUser(TG3);
+    assert.strictEqual(after.registration_step, 'otp');
+    assert.strictEqual(after.registration_data.otp_prompt_message_id, firstPromptId, 'در کول‌داون نباید کد تازه‌ای ارسال شود');
+    assert.ok(lastSentContaining(i18n.t('fa', 'otp.resend_cooldown').split('{seconds}')[0]), 'پیام کول‌داون نشان داده نشد');
+  });
+
+  t('بعد از گذشتِ کول‌داون، دکمه‌ی «ارسال مجدد» واقعاً کد تازه می‌فرستد و کد قبلی دیگر معتبر نیست', async () => {
+    const TG4 = 555000116;
+    await handlers.start(makeCtx({ fromId: TG4 }));
+    await handlers.on.contact(makeCtx({ fromId: TG4, contact: { user_id: TG4, phone_number: '+989121234571' } }), refuseNext);
+    const before = await fakeGetUser(TG4);
+    const firstPromptId = before.registration_data.otp_prompt_message_id;
+    const firstCode = lastOtpPlainCode;
+
+    // شبیه‌سازی گذشتِ بیش از ۳ دقیقه (فقط در دیتابیسِ ساختگی‌ی همین تست، نه در کد واقعی).
+    usersByTgId.get(String(TG4)).registration_data.otp_last_sent_at = new Date(Date.now() - 4 * 60 * 1000).toISOString();
+
+    await handlers.on.text(makeCtx({ fromId: TG4, text: i18n.t('fa', 'otp.resend_button') }), refuseNext);
+
+    const after = await fakeGetUser(TG4);
+    assert.strictEqual(after.registration_step, 'otp', 'زدن دکمه‌ی ارسال مجدد نباید مرحله را عوض کند');
+    assert.notStrictEqual(after.registration_data.otp_prompt_message_id, firstPromptId, 'با ارسال مجدد، پیامِ کد تازه ثبت نشد');
+    assert.ok(lastOtpPlainCode && /^\d{6}$/.test(lastOtpPlainCode), 'کد تازه تولید نشد');
+
+    // کد قبلی دیگر معتبر نیست؛ باید رد شود.
+    await handlers.on.text(makeCtx({ fromId: TG4, text: firstCode }), refuseNext);
+    assert.strictEqual((await fakeGetUser(TG4)).registration_step, 'otp', 'کد قدیمیِ باطل‌شده نباید پذیرفته شود');
+
+    // اما کد تازه باید درست کار کند و تا مرحله‌ی rules جلو ببرد.
+    await handlers.on.text(makeCtx({ fromId: TG4, text: lastOtpPlainCode }), refuseNext);
+    assert.strictEqual((await fakeGetUser(TG4)).registration_step, 'rules', 'کد تازه باید پذیرفته شود');
+  });
+
+  t('هیچ‌جای مسیر otp از دکمه‌ی شیشه‌ایِ قدیمی (callback_data=otp_resend) استفاده نمی‌شود', () => {
+    assert.strictEqual(anySentWithInlineCallback('otp_resend'), false);
   });
 
   t('کد اشتباه OTP رد می‌شود و مرحله تغییر نمی‌کند (برای این تست موقتاً به otp برمی‌گردیم)', async () => {
