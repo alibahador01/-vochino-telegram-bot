@@ -86,8 +86,31 @@ async function sendPhoneStep(ctx, lang) {
 }
 
 // ==================== تأیید شماره همراه با کد پیامکی (OTP) ====================
-function otpResendKeyboard(lang) {
-  return { reply_markup: { inline_keyboard: [[{ text: i18n.t(lang, 'otp.resend_button'), callback_data: 'otp_resend' }]] } };
+// ⚠️ به‌جای دکمه‌ی شیشه‌ای (inline) جدا، «ارسال مجدد» روی همان کیبورد پایین صفحه نشسته — دقیقاً جای
+// دکمه‌ی «ارسال شماره همراه» قبلی. تلگرام اجازه نمی‌دهد کیبورد سفارشی (غیر inline) را با ویرایش پیام
+// عوض کرد؛ فقط با فرستادن یک پیام تازه می‌شود. به همین دلیل این کیبورد فقط یک‌بار — همان اول مرحله‌ی
+// otp (در triggerOtpSend/sendOtpWaitingPrompt) — فرستاده می‌شود و خودش تا پایان مرحله روی صفحه می‌ماند؛
+// نیازی به فرستادن دوباره‌اش در هر پاسخ نیست.
+function otpResendReplyKeyboardExtra(lang) {
+  return {
+    reply_markup: {
+      keyboard: [[{ text: i18n.t(lang, 'otp.resend_button') }]],
+      resize_keyboard: true,
+      one_time_keyboard: false
+    }
+  };
+}
+
+// منطق مشترک «ارسال مجدد کد»: هم از دکمه‌ی کیبوردِ پایین صفحه صدا زده می‌شود، هم (برای سازگاری با
+// پیام‌های قدیمی‌ترِ از قبل از این اصلاح) از دکمه‌ی شیشه‌ای‌ای که ممکن است هنوز روی صفحه‌ی بعضی
+// کاربران باقی مانده باشد.
+async function handleOtpResendRequest(ctx, lang, user) {
+  const data = user.registration_data || {};
+  const remainingMs = resendCooldownRemainingMs(data.otp_last_sent_at);
+  if (remainingMs > 0) {
+    return ctx.reply(i18n.t(lang, 'otp.resend_cooldown', { seconds: Math.ceil(remainingMs / 1000) }));
+  }
+  return triggerOtpSend(ctx, lang, ctx.from.id, data.phone);
 }
 
 // پیام میانیِ «در حال ارسال...» را در صورت امکان به نتیجه‌ی نهایی ویرایش می‌کند؛ وگرنه پیام تازه می‌فرستد.
@@ -103,12 +126,15 @@ async function editOrReply(ctx, sendingMsg, text, extra) {
 // ارسال واقعی یک کد تازه (هم برای اولین بار بعد از دریافت شماره، هم برای «ارسال مجدد» تاییدشده).
 // فقط وقتی صدا زده شود که قرار است واقعاً یک پیامک جدید ارسال شود — نه صرفاً برای نمایش دوباره‌ی مرحله.
 async function triggerOtpSend(ctx, lang, telegramId, phone) {
-  const sendingMsg = await ctx.reply(i18n.t(lang, 'otp.sending')).catch(() => null);
+  // کیبورد «ارسال مجدد» همین‌جا، روی همین اولین پیام مرحله‌ی otp سوار می‌شود (نگاه کن به توضیح
+  // بالای otpResendReplyKeyboardExtra) و تا پایان مرحله روی صفحه می‌ماند؛ پیام‌های بعدی (ویرایش یا
+  // جدید) دیگر لازم نیست آن را دوباره بفرستند.
+  const sendingMsg = await ctx.reply(i18n.t(lang, 'otp.sending'), otpResendReplyKeyboardExtra(lang)).catch(() => null);
 
   const localPhone = toIranLocalMobile(phone);
   if (!localPhone) {
     console.error('[registration] شماره‌ی کاربر', telegramId, 'به فرمت محلی ایران قابل‌تبدیل نیست؛ ارسال OTP لغو شد.');
-    return editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.send_failed'), otpResendKeyboard(lang));
+    return editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.send_failed'));
   }
 
   const code = generateOtpCode();
@@ -123,7 +149,7 @@ async function triggerOtpSend(ctx, lang, telegramId, phone) {
 
   if (!sendResult.success) {
     console.error('[registration] ارسال کد تأیید برای کاربر', telegramId, 'ناموفق بود:', sendResult.error || '(خطای پیکربندی)');
-    return editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.send_failed'), otpResendKeyboard(lang));
+    return editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.send_failed'));
   }
 
   const now = Date.now();
@@ -137,7 +163,7 @@ async function triggerOtpSend(ctx, lang, telegramId, phone) {
     })]
   );
 
-  const finalMsg = await editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.sent'), otpResendKeyboard(lang));
+  const finalMsg = await editOrReply(ctx, sendingMsg, i18n.t(lang, 'otp.sent'));
 
   // شناسه‌ی همین پیام («کد ارسال شد» + دکمه‌ی ارسال مجدد) را نگه می‌داریم تا با ورود درست کد، این
   // پیام که دیگر هیچ کاربردی ندارد از صفحه پاک شود (رفع درخواست: «چیزهای بی‌دردبخور روی صفحه نماند»).
@@ -154,7 +180,7 @@ async function triggerOtpSend(ctx, lang, telegramId, phone) {
 
 // نمایش دوباره‌ی مرحله‌ی OTP بدون ارسال پیامک جدید (مثلاً بعد از ری‌استارت ربات یا /start دوباره وسط فرایند).
 async function sendOtpWaitingPrompt(ctx, lang) {
-  const msg = await ctx.reply(i18n.t(lang, 'otp.waiting'), otpResendKeyboard(lang));
+  const msg = await ctx.reply(i18n.t(lang, 'otp.waiting'), otpResendReplyKeyboardExtra(lang));
   if (msg && msg.message_id) {
     await pool.query(
       `UPDATE users SET registration_data = registration_data || $2::jsonb
@@ -429,6 +455,9 @@ module.exports = function registerRegistrationHandlers(bot) {
   });
 
   // ==================== ارسال مجدد کد OTP ====================
+  // ⚠️ این دکمه‌ی شیشه‌ای دیگر هیچ‌جا ساخته نمی‌شود (جایش را کیبورد پایین صفحه گرفته — نگاه کن به
+  // otpResendReplyKeyboardExtra)؛ این هندلر فقط برای سازگاری با پیام‌های قدیمی‌تری نگه داشته شده که
+  // ممکن است هنوز روی صفحه‌ی بعضی کاربران (از قبل از این اصلاح) باقی مانده باشد.
   bot.action('otp_resend', async (ctx) => {
     const lang = LANG;
     ctx.answerCbQuery();
@@ -439,13 +468,7 @@ module.exports = function registerRegistrationHandlers(bot) {
       return renderCurrentState(ctx, user);
     }
 
-    const data = user.registration_data || {};
-    const remainingMs = resendCooldownRemainingMs(data.otp_last_sent_at);
-    if (remainingMs > 0) {
-      return ctx.reply(i18n.t(lang, 'otp.resend_cooldown', { seconds: Math.ceil(remainingMs / 1000) }));
-    }
-
-    return triggerOtpSend(ctx, lang, ctx.from.id, data.phone);
+    return handleOtpResendRequest(ctx, lang, user);
   });
 
   // ==================== ورودی‌های متنی مسیر ثبت‌نام ====================
@@ -464,16 +487,20 @@ module.exports = function registerRegistrationHandlers(bot) {
     if (step === 'rules') { return sendRulesStep(ctx, lang); }
 
     if (step === 'otp') {
+      // دکمه‌ی «ارسال مجدد» همان کیبورد پایین صفحه است؛ متن دقیقش به‌جای کد ۶ رقمی می‌رسد.
+      if (raw.trim() === i18n.t(lang, 'otp.resend_button')) {
+        return handleOtpResendRequest(ctx, lang, user);
+      }
       const digits = extractDigitsStrict(raw);
       if (!digits || digits.length !== 6) {
         return ctx.reply(i18n.t(lang, 'otp.format'));
       }
       const data = user.registration_data || {};
       if (isOtpExpired(data.otp_expires_at)) {
-        return ctx.reply(i18n.t(lang, 'otp.expired'), otpResendKeyboard(lang));
+        return ctx.reply(i18n.t(lang, 'otp.expired'));
       }
       if (!isOtpMatch(digits, data.otp_hash)) {
-        return ctx.reply(i18n.t(lang, 'otp.invalid'), otpResendKeyboard(lang));
+        return ctx.reply(i18n.t(lang, 'otp.invalid'));
       }
       const upd = await pool.query(
         `UPDATE users
@@ -491,6 +518,10 @@ module.exports = function registerRegistrationHandlers(bot) {
       if (data.otp_prompt_message_id) {
         try { await ctx.telegram.deleteMessage(ctx.chat.id, data.otp_prompt_message_id); } catch (e) {}
       }
+      // کیبورد «ارسال مجدد» پایین صفحه هم دیگر کاربردی ندارد. تلگرام اجازه نمی‌دهد کیبورد سفارشی را
+      // با ویرایش پیام بردارد — فقط با یک پیام تازه؛ همان پیام را به‌جای یک «حذفِ بی‌فایده‌ی دیگر»،
+      // به تأییدِ موفقیت‌آمیز بودن شماره تبدیل می‌کنیم (هم بازخورد مثبت می‌دهد، هم کیبورد را جمع می‌کند).
+      await ctx.reply(i18n.t(lang, 'otp.verified'), { reply_markup: { remove_keyboard: true } });
       return sendRulesStep(ctx, lang);
     }
 
