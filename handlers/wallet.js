@@ -1,3 +1,4 @@
+```javascript
 // handlers/wallet.js
 const texts = require('../texts');
 const { sessions, showMainMenu, fillTemplate, generateTrackingCode, backToMenuButton } = require('../utils');
@@ -243,19 +244,29 @@ module.exports = function registerWalletHandlers(bot) {
     });
   });
 
-  // 💡 تغییر ۱: اول مبلغ رو می‌پرسیم، نه کارت رو!
+  // 💡 تغییر ۱: اول کاربر کارت مبدا خودش رو انتخاب می‌کنه (یا کارت جدید اضافه می‌کنه)، بعد مبلغ رو می‌پرسیم!
   bot.action('deposit_card', async (ctx) => {
     ctx.answerCbQuery();
     try { await ctx.deleteMessage(); } catch (e) {}
     
     const user = await getUser(ctx.from.id);
+    const myCards = await getUserCards(ctx.from.id);
+
     sessions[ctx.from.id] = { 
       flow: 'deposit_card', 
-      step: 'waiting_amount', 
+      step: 'waiting_source_card', 
       lang: (user && user.language) || 'fa', 
       data: {} 
     };
-    return ctx.reply('لطفاً مبلغ واریزی خود را به تومان وارد کنید:');
+
+    const buttons = myCards.map((c, i) => [{ text: `💳 •••• ${c.card_number.slice(-4)}`, callback_data: `dcard:${i}` }]);
+    buttons.push([{ text: '➕ افزودن کارت جدید', callback_data: 'wallet_add_card', style: 'success' }]);
+
+    const promptText = myCards.length > 0
+      ? 'واریز را از کدام کارت خودتان انجام می‌دهید؟'
+      : 'هنوز کارتی ثبت نکرده‌اید. برای ادامه، کارت جدید اضافه کنید:';
+
+    return ctx.reply(promptText, { reply_markup: { inline_keyboard: buttons } });
   });
 
   // ==================== برداشت ====================
@@ -497,7 +508,7 @@ module.exports = function registerWalletHandlers(bot) {
       return ctx.reply('❌ احراز هویت رد شد و پیام برای کاربر ارسال شد.');
     }
 
-    // 💡 تغییر ۲: وقتی کاربر مبلغ رو وارد کرد، حالا متن زیبای تو رو با قابلیت کپی نشون میدیم و میریم سراغ رسید!
+    // 💡 تغییر ۲: وقتی کاربر مبلغ رو وارد کرد، متن پرداخت (فقط بلو) نمایش داده می‌شود و منتظر ارسال رسید می‌ماند
     if (session.flow === 'deposit_card' && session.step === 'waiting_amount') {
       const amount = parseInt(ctx.message.text.replace(/[^0-9]/g, ''));
       if (!amount || amount <= 0) {
@@ -505,6 +516,8 @@ module.exports = function registerWalletHandlers(bot) {
       }
       
       session.amount = amount;
+      session.data = session.data || {};
+      session.step = 'waiting_photo';
 
       // متن اختصاصی و شیک شما با قابلیت کپی (تگ <code>)
       const paymentMsg = `𝑽𝒐𝒄𝒉𝒊𝒏𝒐-𝑯𝒖𝒃⁰¹
@@ -516,10 +529,7 @@ module.exports = function registerWalletHandlers(bot) {
          ⫹ <code>6219 8618 1906 8106</code> ⫺
 ⫹ <code>IR840560611828006151570001</code> ⫺
 〰〰〰〰〰〰〰〰〰〰〰〰〰
-                               ⫹⫹  علی   بهادر  ⫺⫺
-〰〰〰〰〰〰〰〰〰〰〰〰〰
-         ⫹ <code>5047 0610 4021 6331</code> ⫺
-⫹ <code>IR660610000007001007794357</code> ⫺
+              ⫹⫹  علی   بهادر  ⫺⫺
 〰〰〰〰〰〰〰〰〰〰〰〰〰
 ➬  پس از پرداخت رسید وایزی را ارسال کنید همان لحظه
 ➬  اتوماتیک به کیف پولتون اضافه می‌شود`;
@@ -527,20 +537,7 @@ module.exports = function registerWalletHandlers(bot) {
       // ارسال متن با فرمت HTML برای فعال شدن قابلیت کپی
       await ctx.reply(paymentMsg, { parse_mode: 'HTML' });
 
-      // بررسی اینکه کاربر چند تا کارت داره
-      const user = await getUser(ctx.from.id);
-      const myCards = await getUserCards(ctx.from.id);
-
-      if (myCards.length > 1) {
-        session.step = 'waiting_source_card';
-        const buttons = myCards.map((c, i) => [{ text: `💳 •••• ${c.card_number.slice(-4)}`, callback_data: `dcard:${i}` }]);
-        return ctx.reply('واریز را از کدام کارت خودتان انجام می‌دهید؟', { reply_markup: { inline_keyboard: buttons } });
-      } else {
-        session.step = 'waiting_photo';
-        session.data = session.data || {};
-        session.data.sourceCard = myCards[0] ? myCards[0].card_number : null;
-        return ctx.reply('📎 حالا رسید (فیش) پرداخت خود را همینجا ارسال کنید 📎');
-      }
+      return ctx.reply('📎 حالا رسید (فیش) پرداخت خود را همینجا ارسال کنید 📎');
     }
 
     if (session.flow === 'gateway_deposit' && session.step === 'waiting_amount') {
@@ -683,8 +680,8 @@ module.exports = function registerWalletHandlers(bot) {
     
     session.data = session.data || {};
     session.data.sourceCard = card.card_number;
-    session.step = 'waiting_photo';
-    return ctx.reply('📎 حالا رسید (فیش) پرداخت خود را همینجا ارسال کنید 📎');
+    session.step = 'waiting_amount';
+    return ctx.reply('لطفاً مبلغ واریزی خود را به تومان وارد کنید:');
   });
 
   bot.action('deposit_crypto', async (ctx) => {
@@ -736,7 +733,9 @@ module.exports = function registerWalletHandlers(bot) {
 
         delete sessions[ctx.from.id];
 
-        ctx.reply(
+        try { await ctx.deleteMessage(); } catch (e) {}
+
+        await ctx.reply(
           R.HEADER +
           `📋 تأیید دریافت رسید\n\n` +
           `💰 مبلغ شارژ: ${amount.toLocaleString('en-US')} تومان\n` +
@@ -808,3 +807,4 @@ module.exports = function registerWalletHandlers(bot) {
     return next();
   });
 };
+```
