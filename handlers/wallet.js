@@ -1,7 +1,7 @@
 // handlers/wallet.js
 const texts = require('../texts');
 const { sessions, showMainMenu, fillTemplate, generateTrackingCode, backToMenuButton } = require('../utils');
-const { pool, getUser, updateUser, getUserCards, getTransactionLogs, logTransaction, getAdmin, getAllAdmins, getSetting, setSetting, createWithdrawRequest } = require('../db');
+const { pool, getUser, updateUser, getUserCards, getTransactionLogs, logTransaction, getAdmin, getAllAdmins, getSetting, setSetting, createWithdrawRequest, getUserFinancialSummary } = require('../db');
 const { calculateCommission } = require('../exchangeEngine');
 const { MIN_WITHDRAW, ADMIN_IDS } = require('../constants');
 const R = require('./receipts');
@@ -9,8 +9,27 @@ const abanGateway = require('../abanGateway');
 
 module.exports = function registerWalletHandlers(bot) {
 
-  // migration خودکار (بدون دستور دستی): ستون دلیل رد برای درخواست‌های کیف پول
+  // migration خودکار: ستون دلیل رد برای درخواست‌های کیف پول
   pool.query('ALTER TABLE wallet_requests ADD COLUMN IF NOT EXISTS reject_reason TEXT').catch(() => {});
+
+  // ==================== متن شماره کارت ادمین (فقط بلو بانک) ====================
+  // 🔐 بانک شهر کاملاً حذف شد (هم کارت هم شبا) — فقط بلو بانک می‌مونه.
+  // مبلغ به‌صورت داینامیک از سشن کاربر خوانده می‌شود تا نمایش دقیق باشد.
+  function buildAdminCardMessage(amount) {
+    const amountStr = Number(amount).toLocaleString('en-US');
+    return `𝑽𝒐𝒄𝒉𝒊𝒏𝒐-𝑯𝒖𝒃⁰¹
+
+🜲  پرداخت اًمن آسان 
+🃎  مبلغ وایز ${amountStr} تومان ➬
+〰〰〰〰〰〰〰〰〰〰〰〰〰
+         ⫹ <code>6219 8618 1906 8106</code> ⫺
+⫹ <code>IR840560611828006151570001</code> ⫺
+〰〰〰〰〰〰〰〰〰〰〰〰〰
+                               ⫹⫹  علی   بهادر  ⫺⫺
+〰〰〰〰〰〰〰〰〰〰〰〰〰
+➬  پس از پرداخت رسید وایزی را ارسال کنید
+➬  پس از تأیید، به کیف پولتون اضافه می‌شود`;
+  }
 
   async function adminIdsList() {
     const ids = ADMIN_IDS.map(x => Number(x));
@@ -39,18 +58,24 @@ module.exports = function registerWalletHandlers(bot) {
     }
 
     const balance = Number(user.balance);
-    const lockedWithdraw = Number(user.locked_withdraw_amount || 0);
+    const fin = await getUserFinancialSummary(ctx.from.id);
     const name = user.full_name || 'ثبت نشده';
     const phone = user.phone || 'ثبت نشده';
     const card = user.card_number || 'ثبت نشده';
     const level = user.verification_status === 'gold' ? '🥇 طلایی' : (user.verification_status === 'silver' ? '🥈 نقره‌ای' : '⚪ مهمان');
     const inviteRes = await pool.query('SELECT COUNT(*)::int AS count FROM users WHERE referrer_id = $1', [String(ctx.from.id)]);
     const inviteCount = inviteRes.rows[0].count;
-    // وقتی درخواست برداشتِ در انتظار تأیید وجود دارد، شفاف نشان می‌دهیم که بخشی از موجودی رزرو
-    // شده و فعلاً قابل‌خرج نیست (همون مبلغی که این رفع‌باگ از خرجِ دوباره‌اش جلوگیری می‌کند).
-    const balanceLine = lockedWithdraw > 0
-      ? `💰 موجودی کل: ${balance.toLocaleString('en-US')} تومان\n🔒 رزرو شده (برداشت در انتظار تأیید): ${lockedWithdraw.toLocaleString('en-US')} تومان\n💵 موجودی قابل‌خرج: ${(balance - lockedWithdraw).toLocaleString('en-US')} تومان\n`
-      : `💰 موجودی: ${balance.toLocaleString('en-US')} تومان\n`;
+    let balanceLine;
+    if (fin && fin.balanceLocked) {
+      balanceLine = `💰 موجودی کل: ${balance.toLocaleString('en-US')} تومان\n🔒 موجودی شما کاملاً قفل است (خرید/برداشت غیرفعال)\n`;
+    } else if (fin && (fin.lockedWithdraw > 0 || fin.debtLocked > 0)) {
+      const extra = [];
+      if (fin.lockedWithdraw > 0) extra.push(`🧾 رزرو شده (برداشت در انتظار تأیید): ${fin.lockedWithdraw.toLocaleString('en-US')} تومان`);
+      if (fin.debtLocked > 0) extra.push(`⚠️ قفل‌شده (محدودیت ثبت‌شده): ${fin.debtLocked.toLocaleString('en-US')} تومان`);
+      balanceLine = `💰 موجودی کل: ${balance.toLocaleString('en-US')} تومان\n${extra.join('\n')}\n💵 موجودی قابل‌خرج: ${fin.available.toLocaleString('en-US')} تومان\n`;
+    } else {
+      balanceLine = `💰 موجودی: ${balance.toLocaleString('en-US')} تومان\n`;
+    }
 
     const profileText =
       R.HEADER +
@@ -148,7 +173,7 @@ module.exports = function registerWalletHandlers(bot) {
     });
   }
 
-  // ==================== جزئیات تراکنش (با بررسی مالکیت) ====================
+  // ==================== جزئیات تراکنش ====================
   bot.action(/^tx_detail:(\w+):(\d+)$/, async (ctx) => {
     ctx.answerCbQuery();
     const kind = ctx.match[1];
@@ -236,36 +261,25 @@ module.exports = function registerWalletHandlers(bot) {
         inline_keyboard: [
           [{ text: '💳 کارت به کارت', callback_data: 'deposit_card' }],
           [{ text: '🪙 ترون (تتر)', callback_data: 'deposit_crypto' }],
-          // [{ text: '🌐 درگاه پرداخت', callback_data: 'deposit_gateway' }],
           [{ text: '🟡 بازگشت', callback_data: 'menu_wallet' }]
         ]
       }
     });
   });
 
-  // 💡 تغییر ۱: اول کاربر کارت مبدا خودش رو انتخاب می‌کنه (یا کارت جدید اضافه می‌کنه)، بعد مبلغ رو می‌پرسیم!
+  // 💡 فلو جدید: اول مبلغ می‌پرسیم، بعد صفحه انتخاب کارتِ خود کاربر.
   bot.action('deposit_card', async (ctx) => {
     ctx.answerCbQuery();
     try { await ctx.deleteMessage(); } catch (e) {}
-    
+
     const user = await getUser(ctx.from.id);
-    const myCards = await getUserCards(ctx.from.id);
-
-    sessions[ctx.from.id] = { 
-      flow: 'deposit_card', 
-      step: 'waiting_source_card', 
-      lang: (user && user.language) || 'fa', 
-      data: {} 
+    sessions[ctx.from.id] = {
+      flow: 'deposit_card',
+      step: 'waiting_amount',
+      lang: (user && user.language) || 'fa',
+      data: {}
     };
-
-    const buttons = myCards.map((c, i) => [{ text: `💳 •••• ${c.card_number.slice(-4)}`, callback_data: `dcard:${i}` }]);
-    buttons.push([{ text: '➕ افزودن کارت جدید', callback_data: 'wallet_add_card', style: 'success' }]);
-
-    const promptText = myCards.length > 0
-      ? 'واریز را از کدام کارت خودتان انجام می‌دهید؟'
-      : 'هنوز کارتی ثبت نکرده‌اید. برای ادامه، کارت جدید اضافه کنید:';
-
-    return ctx.reply(promptText, { reply_markup: { inline_keyboard: buttons } });
+    return ctx.reply('لطفاً مبلغ واریزی خود را به تومان وارد کنید:');
   });
 
   // ==================== برداشت ====================
@@ -393,7 +407,7 @@ module.exports = function registerWalletHandlers(bot) {
     });
   });
 
-  // ==================== تأیید/رد واریز از روی رسید ارسالی ادمین ====================
+  // ==================== تأیید/رد واریز (فقط ادمین — هیچ شارژ خودکاری وجود ندارد) ====================
   bot.action(/^dep_ok:(\d+)$/, async (ctx) => {
     if (!(await isAdminUser(ctx.from.id))) return ctx.answerCbQuery('⛔ دسترسی ندارید', { show_alert: true });
     ctx.answerCbQuery();
@@ -507,36 +521,65 @@ module.exports = function registerWalletHandlers(bot) {
       return ctx.reply('❌ احراز هویت رد شد و پیام برای کاربر ارسال شد.');
     }
 
-    // 💡 تغییر ۲: وقتی کاربر مبلغ رو وارد کرد، متن پرداخت (فقط بلو) نمایش داده می‌شود و منتظر ارسال رسید می‌ماند
+    // 💡 فلو جدید: بعد از مبلغ، فقط صفحه انتخاب کارتِ خود کاربر نمایش داده می‌شود
+    // (شماره کارت ادمین بعد از انتخاب کارت کاربر می‌آید)
     if (session.flow === 'deposit_card' && session.step === 'waiting_amount') {
       const amount = parseInt(ctx.message.text.replace(/[^0-9]/g, ''));
       if (!amount || amount <= 0) {
         return ctx.reply('❌ مبلغ نامعتبر. یک عدد وارد کنید:');
       }
-      
+
       session.amount = amount;
-      session.data = session.data || {};
-      session.step = 'waiting_photo';
+      session.step = 'waiting_source_card';
 
-      // متن اختصاصی و شیک شما با قابلیت کپی (تگ <code>)
-      const paymentMsg = `𝑽𝒐𝒄𝒉𝒊𝒏𝒐-𝑯𝒖𝒃⁰¹
+      const myCards = await getUserCards(ctx.from.id);
 
-🜲  پرداخت اًمن آسان 
-🃎  مبلغ وایز 15میلیون روش کارت به کارت استفاده کنید ➬
-🀙  وایز بالای 15 میلیون  روش شبا استفاده کنید ➬
-〰〰〰〰〰〰〰〰〰〰〰〰〰
-         ⫹ <code>6219 8618 1906 8106</code> ⫺
-⫹ <code>IR840560611828006151570001</code> ⫺
-〰〰〰〰〰〰〰〰〰〰〰〰〰
-              ⫹⫹  علی   بهادر  ⫺⫺
-〰〰〰〰〰〰〰〰〰〰〰〰〰
-➬  پس از پرداخت رسید وایزی را ارسال کنید همان لحظه
-➬  اتوماتیک به کیف پولتون اضافه می‌شود`;
+      // ساخت کیبورد انتخاب کارت + دکمه سبز «افزودن کارت جدید»
+      // style: 'success' در Bot API 7.0+ = دکمه سبز رنگ
+      const buttons = myCards.map((c, i) => [{ text: `💳 •••• ${c.card_number.slice(-4)}`, callback_data: `dcard:${i}` }]);
+      buttons.push([{ text: '🟢 افزودن کارت جدید', callback_data: 'deposit_add_new_card', style: 'success' }]);
 
-      // ارسال متن با فرمت HTML برای فعال شدن قابلیت کپی
-      await ctx.reply(paymentMsg, { parse_mode: 'HTML' });
+      if (myCards.length === 0) {
+        return ctx.reply(
+          '💳 هنوز کارتی ثبت نکرده‌اید.\n\n' +
+          'برای ادامه، لطفاً کارت بانکی خود را اضافه کنید:',
+          { reply_markup: { inline_keyboard: buttons } }
+        );
+      }
 
-      return ctx.reply('📎 حالا رسید (فیش) پرداخت خود را همینجا ارسال کنید 📎');
+      return ctx.reply(
+        '💳 لطفاً کارتی که واریز را از آن انجام می‌دهید انتخاب کنید:',
+        { reply_markup: { inline_keyboard: buttons } }
+      );
+    }
+
+    // 💡 افزودن کارت جدید از داخل فلو افزایش موجودی
+    if (session.flow === 'deposit_card' && session.step === 'waiting_new_card_number') {
+      const card = ctx.message.text.replace(/\s/g, '');
+      if (!/^\d{16}$/.test(card)) {
+        return ctx.reply('❌ شماره کارت نامعتبر. ۱۶ رقم وارد کنید:');
+      }
+      const myCards = await getUserCards(ctx.from.id);
+      if (myCards.some(c => c.card_number === card)) {
+        return ctx.reply('❌ این شماره کارت قبلاً ثبت شده است. یک کارت دیگر وارد کنید:');
+      }
+      const user = await getUser(ctx.from.id);
+      if (user && user.card_number) {
+        await pool.query('INSERT INTO cards (telegram_id, card_number) VALUES ($1, $2)', [String(ctx.from.id), card]);
+      } else {
+        await pool.query('UPDATE users SET card_number = $1 WHERE telegram_id = $2', [card, String(ctx.from.id)]);
+      }
+      ctx.reply('✅ کارت جدید با موفقیت ثبت شد.');
+
+      // برگشت به صفحه انتخاب کارت (با کارت‌های به‌روز شده)
+      const updatedCards = await getUserCards(ctx.from.id);
+      session.step = 'waiting_source_card';
+      const buttons = updatedCards.map((c, i) => [{ text: `💳 •••• ${c.card_number.slice(-4)}`, callback_data: `dcard:${i}` }]);
+      buttons.push([{ text: '🟢 افزودن کارت جدید', callback_data: 'deposit_add_new_card', style: 'success' }]);
+      return ctx.reply(
+        '💳 لطفاً کارتی که واریز را از آن انجام می‌دهید انتخاب کنید:',
+        { reply_markup: { inline_keyboard: buttons } }
+      );
     }
 
     if (session.flow === 'gateway_deposit' && session.step === 'waiting_amount') {
@@ -600,15 +643,16 @@ module.exports = function registerWalletHandlers(bot) {
         return ctx.reply(`حداقل مبلغ برداشت ${min.toLocaleString('en-US')} تومان است. لطفاً دوباره وارد کنید:`);
       }
       const user = await getUser(ctx.from.id);
-      // ⚠️ رفع باگ حیاتیِ خرج دوباره‌ی موجودیِ در انتظار برداشت: این چک فقط برای پیام سریع و
-      // دوستانه است؛ عدد واقعی‌ای که تضمین می‌کند دوبار از یک مبلغ استفاده نمی‌شود همان شرط
-      // اتمیک داخل createWithdrawRequest (در db.js) است، نه این مقایسه‌ی ساده.
-      const availableNow = Number(user.balance) - Number(user.locked_withdraw_amount || 0);
-      if (amount > availableNow) {
-        const lockedLine = Number(user.locked_withdraw_amount || 0) > 0
-          ? `\nموجودی کل: ${Number(user.balance).toLocaleString('en-US')} تومان\nرزرو شده (برداشت‌های در انتظار): ${Number(user.locked_withdraw_amount).toLocaleString('en-US')} تومان`
-          : '';
-        return ctx.reply(`❌ موجودی قابل‌برداشتت کافی نیست.\nمبلغ درخواستی: ${amount.toLocaleString('en-US')} تومان\nموجودی قابل‌برداشت: ${availableNow.toLocaleString('en-US')} تومان${lockedLine}\n\nاول کیف پولت رو شارژ کن، بعد دوباره امتحان کن.`);
+      const fin = await getUserFinancialSummary(ctx.from.id);
+      if (fin && fin.balanceLocked) {
+        return ctx.reply('🔒 موجودی شما توسط مدیریت قفل شده و امکان برداشت در حال حاضر وجود ندارد.\nبرای پیگیری با پشتیبانی تماس بگیرید:\n@Desk_hub01');
+      }
+      if (fin && amount > fin.available) {
+        const extraLines = [];
+        if (fin.lockedWithdraw > 0) extraLines.push(`رزرو شده (برداشت‌های در انتظار): ${fin.lockedWithdraw.toLocaleString('en-US')} تومان`);
+        if (fin.debtLocked > 0) extraLines.push(`قفل‌شده (محدودیت ثبت‌شده): ${fin.debtLocked.toLocaleString('en-US')} تومان`);
+        const extra = extraLines.length ? `\nموجودی کل: ${fin.balance.toLocaleString('en-US')} تومان\n${extraLines.join('\n')}` : '';
+        return ctx.reply(`❌ موجودی قابل‌برداشتت کافی نیست.\nمبلغ درخواستی: ${amount.toLocaleString('en-US')} تومان\nموجودی قابل‌برداشت: ${fin.available.toLocaleString('en-US')} تومان${extra}\n\nاول کیف پولت رو شارژ کن، بعد دوباره امتحان کن.`);
       }
       const destCard = (session.data && session.data.card) || user.card_number;
 
@@ -622,10 +666,8 @@ module.exports = function registerWalletHandlers(bot) {
         amount, cardNumber: destCard, trackingCode: trackCode, commission, payoutAmount
       });
       if (!reserved.ok) {
-        // بین لحظه‌ی چک بالا و همین لحظه، مثلاً با یک درخواست برداشتِ دیگر یا خرید هم‌زمان،
-        // موجودیِ واقعاً قابل‌خرج کم شده — همون چیزی که این رفع‌باگ دقیقاً باید جلویش را بگیرد.
-        const fresh = await getUser(ctx.from.id);
-        const freshAvailable = fresh ? Number(fresh.balance) - Number(fresh.locked_withdraw_amount || 0) : 0;
+        const freshFin = await getUserFinancialSummary(ctx.from.id);
+        const freshAvailable = freshFin ? freshFin.available : 0;
         return ctx.reply(`❌ موجودی قابل‌برداشتت کافی نیست.\nمبلغ درخواستی: ${amount.toLocaleString('en-US')} تومان\nموجودی قابل‌برداشت: ${freshAvailable.toLocaleString('en-US')} تومان`);
       }
 
@@ -663,24 +705,44 @@ module.exports = function registerWalletHandlers(bot) {
     return next();
   });
 
-  // ==================== هندلر مربوط به انتخاب کارت مبدا ====================
+  // ==================== انتخاب کارت مبدأ (بعد از انتخاب → نمایش کارت ادمین) ====================
   bot.action(/^dcard:(\d+)$/, async (ctx) => {
     ctx.answerCbQuery();
     const session = sessions[ctx.from.id];
     if (!session || session.flow !== 'deposit_card' || session.step !== 'waiting_source_card') return;
-    
+
+    // اعتبارسنجی: مبلغ باید در سشن موجود باشد
+    if (!session.amount || session.amount <= 0) {
+      delete sessions[ctx.from.id];
+      return ctx.reply('❌ خطا در جلسه. لطفاً از ابتدا اقدام کنید.');
+    }
+
     const myCards = await getUserCards(ctx.from.id);
     const idx = parseInt(ctx.match[1], 10);
     const card = myCards[idx];
-    
     if (!card) return ctx.reply('❌ کارت یافت نشد. دوباره تلاش کنید.');
-    
+
     try { await ctx.deleteMessage(); } catch (e) {}
-    
+
     session.data = session.data || {};
     session.data.sourceCard = card.card_number;
-    session.step = 'waiting_amount';
-    return ctx.reply('لطفاً مبلغ واریزی خود را به تومان وارد کنید:');
+    session.step = 'waiting_photo';
+
+    // ✅ حالا شماره کارت ادمین (فقط بلو بانک) نمایش داده می‌شود
+    await ctx.reply(buildAdminCardMessage(session.amount), { parse_mode: 'HTML' });
+    return ctx.reply('📎 حالا رسید (فیش) پرداخت خود را همینجا ارسال کنید 📎');
+  });
+
+  // ==================== افزودن کارت جدید از داخل فلو افزایش موجودی ====================
+  bot.action('deposit_add_new_card', async (ctx) => {
+    const session = sessions[ctx.from.id];
+    if (!session || session.flow !== 'deposit_card' || session.step !== 'waiting_source_card') {
+      return ctx.answerCbQuery('⚠️ جلسه منقضی شده. لطفاً دوباره شروع کنید.', { show_alert: true });
+    }
+    await ctx.answerCbQuery();
+    try { await ctx.deleteMessage(); } catch (e) {}
+    session.step = 'waiting_new_card_number';
+    return ctx.reply('شماره کارت جدید را وارد کنید (۱۶ رقم):');
   });
 
   bot.action('deposit_crypto', async (ctx) => {
@@ -721,6 +783,13 @@ module.exports = function registerWalletHandlers(bot) {
       if (session.flow === 'deposit_card') {
         const amount = session.amount;
         const sourceCard = (session.data && session.data.sourceCard) || null;
+
+        // 🔐 اعتبارسنجی امنیتی: کاربر باید کارت مبدأ انتخاب کرده باشد
+        if (!sourceCard) {
+          delete sessions[ctx.from.id];
+          return ctx.reply('❌ خطا: کارت مبدأ مشخص نیست. لطفاً از ابتدا اقدام کنید.');
+        }
+
         const user = await getUser(ctx.from.id);
         const trackCode = 'VOC-' + Math.floor(1000000 + Math.random() * 9000000);
         const ins = await pool.query(
@@ -732,31 +801,23 @@ module.exports = function registerWalletHandlers(bot) {
 
         delete sessions[ctx.from.id];
 
-        try { await ctx.deleteMessage(); } catch (e) {}
+        // ✅ حذف رسید از چت کاربر (جلوگیری از وسوسه ارسال مجدد)
+        try { await ctx.deleteMessage(); } catch (e) { console.error('خطا در حذف رسید کاربر:', e.message); }
 
-        await ctx.reply(
-          R.HEADER +
-          `📋 تأیید دریافت رسید\n\n` +
-          `💰 مبلغ شارژ: ${amount.toLocaleString('en-US')} تومان\n` +
-          `👤 نام و نام خانوادگی: ${user ? (user.full_name || 'ثبت نشده') : 'ثبت نشده'}\n` +
-          `💳 شماره کارت: ${sourceCard || (user ? (user.card_number || 'ثبت نشده') : 'ثبت نشده')}\n` +
-          `🔖 کد پیگیری: ${trackCode}\n\n` +
-          `✅ رسید شما ثبت و به واحد مالی ارسال شد.\n` +
-          `⏳ پس از بررسی، نتیجه در همین ربات اعلام می‌شود.`,
-          { parse_mode: 'Markdown' }
-        );
-
+        // ارسال به ادمین‌ها
         const ids = await adminIdsList();
         const caption =
           `📥 رسید واریز جدید\n` +
           `👤 کاربر: ${ctx.from.id}\n` +
           `👤 نام: ${user ? (user.full_name || '---') : '---'}\n` +
           `📱 تلفن: ${user ? (user.phone || '---') : '---'}\n` +
-          `💳 کارت: ${sourceCard || (user ? (user.card_number || '---') : '---')}\n` +
+          `💳 کارت: ${sourceCard}\n` +
           `🔖 کد سفارش: ${trackCode}\n` +
           `💰 مبلغ: ${amount.toLocaleString('en-US')} تومان\n` +
           `🧾 نوع تراکنش: واریز کارت‌به‌کارت\n` +
           `🕐 ${R.formatDateTime(new Date())}`;
+
+        let delivered = false;
         for (const id of ids) {
           try {
             await ctx.telegram.sendPhoto(id, fileId, {
@@ -768,7 +829,28 @@ module.exports = function registerWalletHandlers(bot) {
                 ]
               }
             });
+            delivered = true;
           } catch (e) { console.error('خطا در ارسال رسید به ادمین:', e.message); }
+        }
+
+        // ✅ متن تأیید به کاربر
+        if (delivered) {
+          await ctx.reply(
+            R.HEADER +
+            `📋 تأیید دریافت رسید\n\n` +
+            `💰 مبلغ شارژ: ${amount.toLocaleString('en-US')} تومان\n` +
+            `💳 کارت مبدأ: ${sourceCard}\n` +
+            `🔖 کد پیگیری: ${trackCode}\n\n` +
+            `✅ رسید تحویل ادمین داده شد.\n` +
+            `⏳ پس از بررسی و تأیید، کیف پول شما شارژ می‌شود.`,
+            { parse_mode: 'Markdown' }
+          );
+        } else {
+          await ctx.reply(
+            `⚠️ رسید شما در سیستم ثبت شد اما ارسال به پشتیبانی با خطا مواجه شد.\n` +
+            `🔖 کد پیگیری: ${trackCode}\n` +
+            `لطفاً با پشتیبانی تماس بگیرید: @Desk_hub01`
+          );
         }
         return;
       }
