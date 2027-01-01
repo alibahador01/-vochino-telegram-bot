@@ -13,22 +13,20 @@ module.exports = function registerWalletHandlers(bot) {
   pool.query('ALTER TABLE wallet_requests ADD COLUMN IF NOT EXISTS reject_reason TEXT').catch(() => {});
 
   // ==================== متن شماره کارت ادمین (فقط بلو بانک) ====================
-  // 🔐 بانک شهر کاملاً حذف شد (هم کارت هم شبا) — فقط بلو بانک می‌مونه.
-  // مبلغ به‌صورت داینامیک از سشن کاربر خوانده می‌شود تا نمایش دقیق باشد.
-  function buildAdminCardMessage(amount) {
-    const amountStr = Number(amount).toLocaleString('en-US');
-    return `𝑽𝒐𝒄𝒉𝒊𝒏𝒐-𝑯𝒖𝒃⁰¹
+  // 🔐 بانک شهر کاملاً حذف شد — فقط بلو بانک می‌مونه.
+  // شماره کارت + شبا با تگ <code> برای قابلیت کپی.
+  function buildAdminCardMessage() {
+    return `🜲 𝑽𝒐𝒄𝒉𝒊𝒏𝒐-𝑯𝒖𝒃⁰¹ | پرداخت اًمن آسان 
 
-🜲  پرداخت اًمن آسان 
-🃎  مبلغ وایز ${amountStr} تومان ➬
-〰〰〰〰〰〰〰〰〰〰〰〰〰
-         ⫹ <code>6219 8618 1906 8106</code> ⫺
-⫹ <code>IR840560611828006151570001</code> ⫺
-〰〰〰〰〰〰〰〰〰〰〰〰〰
-                               ⫹⫹  علی   بهادر  ⫺⫺
-〰〰〰〰〰〰〰〰〰〰〰〰〰
-➬  پس از پرداخت رسید وایزی را ارسال کنید
-➬  پس از تأیید، به کیف پولتون اضافه می‌شود`;
+🃎  مبلغ وایز 15میلیون روش کارت به کارت استفاده کنید ➬
+🀙  وایز بالای 15 میلیون  روش شبا استفاده کنید ➬
+〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰
+⚡⫹    <code>6219 8618 1906 8106</code>    ⫺⚡
+                    ⚡️علی بهادر⚡️
+⚡⫹ <code>IR840560611828006151570001</code> ⫺⚡
+〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰〰
+➬  پس از پرداخت رسید وایزی را ارسال کنید همان لحظه
+➬  اتوماتیک به کیف پولتون اضافه می‌شود`;
   }
 
   async function adminIdsList() {
@@ -522,7 +520,7 @@ module.exports = function registerWalletHandlers(bot) {
     }
 
     // 💡 فلو جدید: بعد از مبلغ، فقط صفحه انتخاب کارتِ خود کاربر نمایش داده می‌شود
-    // (شماره کارت ادمین بعد از انتخاب کارت کاربر می‌آید)
+    // (پیام مبلغ کاربر دست‌نخورده باقی می‌ماند — قانونی)
     if (session.flow === 'deposit_card' && session.step === 'waiting_amount') {
       const amount = parseInt(ctx.message.text.replace(/[^0-9]/g, ''));
       if (!amount || amount <= 0) {
@@ -534,8 +532,6 @@ module.exports = function registerWalletHandlers(bot) {
 
       const myCards = await getUserCards(ctx.from.id);
 
-      // ساخت کیبورد انتخاب کارت + دکمه سبز «افزودن کارت جدید»
-      // style: 'success' در Bot API 7.0+ = دکمه سبز رنگ
       const buttons = myCards.map((c, i) => [{ text: `💳 •••• ${c.card_number.slice(-4)}`, callback_data: `dcard:${i}` }]);
       buttons.push([{ text: '🟢 افزودن کارت جدید', callback_data: 'deposit_add_new_card', style: 'success' }]);
 
@@ -571,7 +567,6 @@ module.exports = function registerWalletHandlers(bot) {
       }
       ctx.reply('✅ کارت جدید با موفقیت ثبت شد.');
 
-      // برگشت به صفحه انتخاب کارت (با کارت‌های به‌روز شده)
       const updatedCards = await getUserCards(ctx.from.id);
       session.step = 'waiting_source_card';
       const buttons = updatedCards.map((c, i) => [{ text: `💳 •••• ${c.card_number.slice(-4)}`, callback_data: `dcard:${i}` }]);
@@ -711,7 +706,6 @@ module.exports = function registerWalletHandlers(bot) {
     const session = sessions[ctx.from.id];
     if (!session || session.flow !== 'deposit_card' || session.step !== 'waiting_source_card') return;
 
-    // اعتبارسنجی: مبلغ باید در سشن موجود باشد
     if (!session.amount || session.amount <= 0) {
       delete sessions[ctx.from.id];
       return ctx.reply('❌ خطا در جلسه. لطفاً از ابتدا اقدام کنید.');
@@ -722,14 +716,17 @@ module.exports = function registerWalletHandlers(bot) {
     const card = myCards[idx];
     if (!card) return ctx.reply('❌ کارت یافت نشد. دوباره تلاش کنید.');
 
+    // حذف پیام انتخاب کارت (تا در صفحه نمونه)
     try { await ctx.deleteMessage(); } catch (e) {}
 
     session.data = session.data || {};
     session.data.sourceCard = card.card_number;
     session.step = 'waiting_photo';
 
-    // ✅ حالا شماره کارت ادمین (فقط بلو بانک) نمایش داده می‌شود
-    await ctx.reply(buildAdminCardMessage(session.amount), { parse_mode: 'HTML' });
+    // ✅ نمایش شماره کارت ادمین (فقط بلو بانک) + ذخیره‌ی message_id برای حذف بعدی
+    const adminCardMsg = await ctx.reply(buildAdminCardMessage(), { parse_mode: 'HTML' });
+    session.data.adminCardMsgId = adminCardMsg.message_id;
+
     return ctx.reply('📎 حالا رسید (فیش) پرداخت خود را همینجا ارسال کنید 📎');
   });
 
@@ -783,6 +780,7 @@ module.exports = function registerWalletHandlers(bot) {
       if (session.flow === 'deposit_card') {
         const amount = session.amount;
         const sourceCard = (session.data && session.data.sourceCard) || null;
+        const adminCardMsgId = session.data && session.data.adminCardMsgId;
 
         // 🔐 اعتبارسنجی امنیتی: کاربر باید کارت مبدأ انتخاب کرده باشد
         if (!sourceCard) {
@@ -800,9 +798,6 @@ module.exports = function registerWalletHandlers(bot) {
         const reqId = ins.rows[0].id;
 
         delete sessions[ctx.from.id];
-
-        // ✅ حذف رسید از چت کاربر (جلوگیری از وسوسه ارسال مجدد)
-        try { await ctx.deleteMessage(); } catch (e) { console.error('خطا در حذف رسید کاربر:', e.message); }
 
         // ارسال به ادمین‌ها
         const ids = await adminIdsList();
@@ -833,8 +828,13 @@ module.exports = function registerWalletHandlers(bot) {
           } catch (e) { console.error('خطا در ارسال رسید به ادمین:', e.message); }
         }
 
-        // ✅ متن تأیید به کاربر
         if (delivered) {
+          // ✅ حذف رسید از چت کاربر (جلوگیری از وسوسه ارسال مجدد)
+          try { await ctx.deleteMessage(); } catch (e) {}
+          // ✅ حذف پیام شماره کارت ادمین (چون زود آپدیت می‌شود، کاربر اسکرین‌شات می‌گیرد)
+          if (adminCardMsgId) {
+            try { await ctx.telegram.deleteMessage(ctx.from.id, adminCardMsgId); } catch (e) {}
+          }
           await ctx.reply(
             R.HEADER +
             `📋 تأیید دریافت رسید\n\n` +
@@ -846,6 +846,7 @@ module.exports = function registerWalletHandlers(bot) {
             { parse_mode: 'Markdown' }
           );
         } else {
+          // ⚠️ رسید حذف نمی‌شود تا کاربر بتواند دستی برای پشتیبانی بفرستد
           await ctx.reply(
             `⚠️ رسید شما در سیستم ثبت شد اما ارسال به پشتیبانی با خطا مواجه شد.\n` +
             `🔖 کد پیگیری: ${trackCode}\n` +
