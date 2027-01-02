@@ -9,6 +9,10 @@
 // امنیت»، مورد ۵) بلافاصله خطای واضح داده می‌شود و هیچ درخواستی به فراز اس‌ام‌اس فرستاده نمی‌شود —
 // نه حدسی، نه retry روی این نوع خطا.
 
+const dns = require('dns').promises;
+const net = require('net');
+const tls = require('tls');
+const https = require('https');
 const { fetchWithTimeout } = require('./util/http');
 
 const DEFAULT_BASE_URL = 'https://api.iranpayamak.com';
@@ -112,4 +116,66 @@ async function sendOtpPatternSms(recipient, otpCode) {
   };
 }
 
-module.exports = { sendOtpPatternSms, maskPhoneForLog };
+// ==================== تشخیص اتصال ====================
+// وقتی ارسال پیامک با خطای شبکه/تایم‌اوت شکست می‌خورد، از روی «همین سرور» مرحله‌به‌مرحله بررسی می‌کند
+// که اتصال کجا قطع می‌شود: DNS ← TCP ← TLS ← HTTP. هیچ پیامکی نمی‌فرستد و کلید API را ارسال نمی‌کند.
+function withDeadline(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); })
+  ]).finally(() => clearTimeout(timer));
+}
+
+function openSocket(create, readyEvent, ms) {
+  return new Promise((resolve, reject) => {
+    const socket = create();
+    const timer = setTimeout(() => { socket.destroy(); reject(new Error('timeout')); }, ms);
+    socket.once(readyEvent, () => { clearTimeout(timer); socket.destroy(); resolve(); });
+    socket.once('error', (e) => { clearTimeout(timer); socket.destroy(); reject(e); });
+  });
+}
+
+function httpStatusOf(url, ms) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { agent: false }, (res) => { res.resume(); clearTimeout(timer); resolve(res.statusCode); });
+    const timer = setTimeout(() => req.destroy(new Error('timeout')), ms);
+    req.once('error', (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+
+async function diagnoseFarazConnection({ timeoutMs = 20000 } = {}) {
+  const url = new URL((process.env.FARAZSMS_BASE_URL || DEFAULT_BASE_URL).trim());
+  const host = url.hostname;
+  const port = Number(url.port) || 443;
+  const lines = [`🔎 تشخیص اتصال به ${host}:${port}`];
+  let ip = null;
+
+  const steps = [
+    ['DNS', 'آدرس دامنه پیدا نشد؛ مشکل از DNS یا نشانی است.', async () => {
+      ip = (await withDeadline(dns.lookup(host), timeoutMs)).address;
+      return ip;
+    }],
+    ['TCP', 'از این سرور اصلاً اتصالی به سرور فراز برقرار نمی‌شود (مسیر شبکه یا فایروال).', () =>
+      openSocket(() => net.connect({ host: ip, port }), 'connect', timeoutMs)],
+    ['TLS', 'اتصال باز می‌شود ولی ارتباط امن کامل نمی‌شود (فیلتر مسیر یا گواهی).', () =>
+      openSocket(() => tls.connect({ host: ip, port, servername: net.isIP(host) ? undefined : host }), 'secureConnect', timeoutMs)],
+    ['HTTP', 'سرور وصل می‌شود ولی به درخواست پاسخ نمی‌دهد.', async () => 'HTTP ' + await httpStatusOf(url, timeoutMs)]
+  ];
+
+  for (const [name, meaning, run] of steps) {
+    const startedAt = Date.now();
+    try {
+      const value = await run();
+      lines.push(`✅ ${name}${value ? ' — ' + value : ''} (${Date.now() - startedAt}ms)`);
+    } catch (e) {
+      lines.push(`❌ ${name} — ${e.code || e.message} (${Date.now() - startedAt}ms)`);
+      lines.push('نتیجه: ' + meaning);
+      return lines.join('\n');
+    }
+  }
+  lines.push('نتیجه: سرور فراز از این‌جا در دسترس است؛ اگر ارسال باز هم تایم‌اوت شد، سرویس ارسال کند است.');
+  return lines.join('\n');
+}
+
+module.exports = { sendOtpPatternSms, maskPhoneForLog, diagnoseFarazConnection };
