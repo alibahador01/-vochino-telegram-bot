@@ -22,7 +22,7 @@ const {
 const {
   OTP_LENGTH, generateOtpCode, hashOtpCode, isOtpMatch, otpExpiresAt, isOtpExpired, resendCooldownRemainingMs
 } = require('../util/otp');
-const { sendOtpPatternSms } = require('../farazSms');
+const { sendOtpPatternSms, diagnoseFarazConnection } = require('../farazSms');
 const { showMainMenu, reactToMessage } = require('../utils');
 const { ensurePersistentKeyboard, sendSticker, STICKERS, persistentKeyboard } = require('./homeMenu');
 const { pool, getUser, createUser, getSetting, findPotentialDuplicateAccounts } = require('../db');
@@ -34,6 +34,7 @@ const { LANG, classifyUserState, pickBackStepForMissingFields } = require('./reg
 const { getText } = require('../textManager');
 
 const OTP_MAX_ATTEMPTS = 5; // بعد از این تعداد کد اشتباه، کد باطل می‌شود (جلوگیری از حدس‌زدن)
+const OTP_MAX_WAIT_MS = 3000; // حداکثر زمانی که هندلر منتظر سرویس پیامک می‌ماند
 const ADMIN_ALERT_INTERVAL_MS = 10 * 60 * 1000;
 const NON_IRAN_PHONE_TEXT =
   'ثبت‌نام فقط با شماره همراه ایران (‎+98) امکان‌پذیر است، چون کد تأیید پیامک می‌شود.';
@@ -102,9 +103,31 @@ async function alertAdminsSmsFailure(ctx, result) {
   lastAdminAlertAt = Date.now();
   const detail = String(result.error || 'نامشخص').slice(0, 300);
   const status = result.httpStatus ? ` (HTTP ${result.httpStatus})` : '';
-  for (const adminId of ADMIN_IDS) {
-    try { await ctx.telegram.sendMessage(adminId, `⚠️ ارسال پیامک کد تأیید ناموفق بود${status}:\n${detail}`); } catch (e) {}
+  const tellAdmins = async (text) => {
+    for (const adminId of ADMIN_IDS) {
+      try { await ctx.telegram.sendMessage(adminId, text); } catch (e) {}
+    }
+  };
+  await tellAdmins(`⚠️ ارسال پیامک کد تأیید ناموفق بود${status}:\n${detail}`);
+
+  // httpStatus === null یعنی هیچ پاسخی از سرور نرسیده (شبکه/تایم‌اوت) → تشخیص را در پس‌زمینه اجرا کن
+  if (result.httpStatus === null && diagnoseFarazConnection) {
+    diagnoseFarazConnection()
+      .then((report) => { console.log(report); return tellAdmins(report); })
+      .catch((e) => console.error('[registration] تشخیص اتصال ناموفق:', e.message));
   }
+}
+
+// تلگراف تا تمام نشدنِ هندلرهای فعلی آپدیت‌های بعدی را نمی‌گیرد؛ پس سرویس پیامکِ کند نباید ربات را برای
+// همه نگه دارد. بیشتر از OTP_MAX_WAIT_MS منتظر نمی‌مانیم و ارسال در پس‌زمینه تمام می‌شود.
+function sendOtpWithoutStalling(ctx, phone) {
+  let timer;
+  const job = issueOtp(ctx, phone).catch(async (e) => {
+    console.error('[registration] خطا در ارسال کد تأیید:', e.message);
+    try { await ctx.reply(i18n.t(LANG, 'error.generic'), otpKeyboard()); } catch (err) {}
+  });
+  const limit = new Promise((resolve) => { timer = setTimeout(resolve, OTP_MAX_WAIT_MS); });
+  return Promise.race([job, limit]).finally(() => clearTimeout(timer));
 }
 
 async function issueOtp(ctx, phone) {
@@ -178,7 +201,7 @@ async function handleOtpText(ctx, user, raw) {
     if (remaining > 0) {
       return ctx.reply(i18n.t(LANG, 'otp.resend_cooldown', { seconds: Math.ceil(remaining / 1000) }), otpKeyboard());
     }
-    return issueOtp(ctx, data.phone);
+    return sendOtpWithoutStalling(ctx, data.phone);
   }
 
   const code = extractDigitsStrict(raw); // ارقام فارسی/عربی هم پذیرفته می‌شوند
@@ -506,7 +529,7 @@ module.exports = function registerRegistrationHandlers(bot) {
     if (miniAppPhoneMismatch) {
       await ctx.reply('ℹ️ شماره‌ای که در مینی‌آپ وارد کرده بودید با شماره Contact متفاوت بود. برای حفظ امنیت، شماره رسمی تأییدشده تلگرام به‌عنوان شماره حساب ثبت شد.');
     }
-    return issueOtp(ctx, phoneCheck.value);
+    return sendOtpWithoutStalling(ctx, phoneCheck.value);
   });
 
   // ==================== ورودی‌های متنی مسیر ثبت‌نام ====================
