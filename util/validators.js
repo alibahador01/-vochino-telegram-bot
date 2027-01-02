@@ -111,6 +111,13 @@ function normalizePhone(input) {
   return { ok: true, value: '+' + digits };
 }
 
+// شماره‌ی ایران به قالب محلی 09xxxxxxxxx (قالب مورد نیاز پیامک فراز). شماره‌ی غیرایرانی/ناشناخته → null.
+function toIranLocalMobile(input) {
+  const digits = normalizeDigits(input).replace(/\D/g, '');
+  const m = digits.match(/^(?:0098|98|0)?(9\d{9})$/) || digits.match(/^(?:98|0)0?(9\d{9})$/);
+  return m ? '0' + m[1] : null;
+}
+
 // ==================== لینک کانال/گروه تلگرام ====================
 // فقط لینک‌های واقعی تلگرام پذیرفته می‌شود؛ @username هم به لینک t.me تبدیل می‌شود. در غیر این‌صورت null.
 function normalizeTelegramLink(input) {
@@ -143,5 +150,6 @@ module.exports = {
   normalizeName,
   validateFullName,
   normalizePhone,
+  toIranLocalMobile,
   normalizeTelegramLink
 };
